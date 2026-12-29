@@ -4,6 +4,7 @@ import std.testing
 
 @Test
 fun TestTableSizeAndBasicStyles(t: ^testing.Test) {
+	t.Equal(VERSION, "0.1.1")
 	t.Assert(HANZI_TABLE_COUNT >= 3755, "table must contain 3,755+ GB2312/CJK Hanzi")
 	t.Assert(DefaultPhraseTrie().Len() >= 200, "polyphone phrase Trie must contain 200+ phrases")
 
@@ -16,6 +17,101 @@ fun TestTableSizeAndBasicStyles(t: ^testing.Test) {
 	t.Equal(ToAcronym("中国"), "zg")
 	t.Equal(FormatSyllable("nv3", .ToneMarks), "nǚ")
 	t.Equal(FormatSyllable("lv4", .ToneMarks), "lǜ")
+}
+
+@Test
+fun TestTableSortedAndSyllableIntegrity(t: ^testing.Test) {
+	t.Equal(HANZI_CPS.Len(), HANZI_TABLE_COUNT)
+	t.Equal(HANZI_SYL_IDS.Len(), HANZI_TABLE_COUNT)
+	var i: I64 = 0
+	var prev: U32 = 0u32
+	for i < HANZI_TABLE_COUNT {
+		let cp = HANZI_CPS[i]
+		if i > 0 {
+			t.Assert(cp > prev, "HANZI_CPS must be strictly ascending for binary search")
+		}
+		prev = cp
+		let sid = HANZI_SYL_IDS[i] as I64
+		t.Assert(sid >= 0 && sid < SYL_OFFSETS.Len() && sid < SYL_LENS.Len(), "valid syllable id")
+		let off = SYL_OFFSETS[sid] as I64
+		let len = SYL_LENS[sid] as I64
+		t.Assert(len > 0 && off >= 0 && off + len <= SYL_BLOB.Len(), "valid syllable slice")
+		i += 1
+	}
+	// Spot-check first and last table entries via LookupNumberedByCodepoint
+	t.Assert(LookupNumberedByCodepoint(HANZI_CPS[0]).IsSome())
+	t.Assert(LookupNumberedByCodepoint(HANZI_CPS[HANZI_TABLE_COUNT - 1]).IsSome())
+}
+
+@Test
+fun TestToneMarkPlacementRules(t: ^testing.Test) {
+	// 'a' and 'e' always take the tone mark
+	t.Equal(NumberedToToneMarks("ma1"), "mā")
+	t.Equal(NumberedToToneMarks("hao3"), "hǎo")
+	t.Equal(NumberedToToneMarks("jiao4"), "jiào")
+	t.Equal(NumberedToToneMarks("xue2"), "xué")
+	t.Equal(NumberedToToneMarks("bie2"), "bié")
+	t.Equal(NumberedToToneMarks("me5"), "me")
+
+	// 'ou' places the mark on 'o'
+	t.Equal(NumberedToToneMarks("dou1"), "dōu")
+	t.Equal(NumberedToToneMarks("tou2"), "tóu")
+	t.Equal(NumberedToToneMarks("zou3"), "zǒu")
+	t.Equal(NumberedToToneMarks("hou4"), "hòu")
+
+	// Otherwise last vowel takes the mark (iu -> u, ui -> i)
+	t.Equal(NumberedToToneMarks("liu2"), "liú")
+	t.Equal(NumberedToToneMarks("gui4"), "guì")
+	t.Equal(NumberedToToneMarks("shui3"), "shuǐ")
+	t.Equal(NumberedToToneMarks("zhong1"), "zhōng")
+
+	// v -> ü with all 4 tones + neutral tone + compound nve
+	t.Equal(NumberedToToneMarks("lv1"), "lǖ")
+	t.Equal(NumberedToToneMarks("lv2"), "lǘ")
+	t.Equal(NumberedToToneMarks("nv3"), "nǚ")
+	t.Equal(NumberedToToneMarks("lv4"), "lǜ")
+	t.Equal(NumberedToToneMarks("lv5"), "lü")
+	t.Equal(NumberedToToneMarks("nve4"), "nüè")
+
+	// Degenerate / tone-less inputs
+	t.Equal(NumberedToToneMarks(""), "")
+	t.Equal(NumberedToToneMarks("1"), "")
+	t.Equal(NumberedToToneMarks("zhong"), "zhong")
+}
+
+@Test
+fun TestInitialsFirstLetterAndPlainFormatting(t: ^testing.Test) {
+	// Zero-initial vowels return empty string for .Initials
+	t.Equal(FormatSyllable("a1", .Initials), "")
+	t.Equal(FormatSyllable("an1", .Initials), "")
+	t.Equal(FormatSyllable("e2", .Initials), "")
+	t.Equal(FormatSyllable("er2", .Initials), "")
+	t.Equal(FormatSyllable("o1", .Initials), "")
+	t.Equal(FormatSyllable("ou1", .Initials), "")
+
+	// Digraph initials zh/ch/sh vs single initials
+	t.Equal(FormatSyllable("zhong1", .Initials), "zh")
+	t.Equal(FormatSyllable("chong2", .Initials), "ch")
+	t.Equal(FormatSyllable("shi4", .Initials), "sh")
+	t.Equal(FormatSyllable("zi4", .Initials), "z")
+	t.Equal(FormatSyllable("ci2", .Initials), "c")
+	t.Equal(FormatSyllable("si4", .Initials), "s")
+	t.Equal(FormatSyllable("nv3", .Initials), "n")
+	t.Equal(FormatSyllable("yu2", .Initials), "y")
+	t.Equal(FormatSyllable("wu3", .Initials), "w")
+
+	// Plain strips tone and normalizes v -> u
+	t.Equal(FormatSyllable("nv3", .Plain), "nu")
+	t.Equal(FormatSyllable("lv4", .Plain), "lu")
+	t.Equal(FormatSyllable("zhong", .Plain), "zhong")
+
+	// FirstLetter and ToneNumbers
+	t.Equal(FormatSyllable("zhong1", .FirstLetter), "z")
+	t.Equal(FormatSyllable("an1", .FirstLetter), "a")
+	t.Equal(FormatSyllable("v3", .FirstLetter), "v")
+	t.Equal(FormatSyllable("zhong1", .ToneNumbers), "zhong1")
+	t.Equal(FormatSyllable("", .Plain), "")
+	t.Equal(FormatSyllable("", .Initials), "")
 }
 
 @Test
@@ -45,24 +141,276 @@ fun TestPolyphonePhraseDisambiguation(t: ^testing.Test) {
 }
 
 @Test
-fun TestPinyinMatcherSearchAndEdgeCases(t: ^testing.Test) {
+fun TestExtendedHeteronymContextPairs(t: ^testing.Test) {
+	t.Equal(ConvertString("出差", .ToneNumbers, " "), "chu1 chai1")
+	t.Equal(ConvertString("差别", .ToneNumbers, " "), "cha1 bie2")
+	t.Equal(ConvertString("差劲", .ToneNumbers, " "), "cha4 jin4")
+	t.Equal(ConvertString("自传", .ToneNumbers, " "), "zi4 zhuan4")
+	t.Equal(ConvertString("传统", .ToneNumbers, " "), "chuan2 tong3")
+	t.Equal(ConvertString("头发", .ToneNumbers, " "), "tou2 fa4")
+	t.Equal(ConvertString("发展", .ToneNumbers, " "), "fa1 zhan3")
+	t.Equal(ConvertString("归还", .ToneNumbers, " "), "gui1 huan2")
+	t.Equal(ConvertString("还是", .ToneNumbers, " "), "hai2 shi4")
+	t.Equal(ConvertString("学校", .ToneNumbers, " "), "xue2 xiao4")
+	t.Equal(ConvertString("校验", .ToneNumbers, " "), "jiao4 yan4")
+	t.Equal(ConvertString("西藏", .ToneNumbers, " "), "xi1 zang4")
+	t.Equal(ConvertString("收藏", .ToneNumbers, " "), "shou1 cang2")
+	t.Equal(ConvertString("人参", .ToneNumbers, " "), "ren2 shen1")
+	t.Equal(ConvertString("参差", .ToneNumbers, " "), "cen1 ci1")
+	t.Equal(ConvertString("参数", .ToneNumbers, " "), "can1 shu4")
+	t.Equal(ConvertString("单于", .ToneNumbers, " "), "chan2 yu2")
+	t.Equal(ConvertString("首都", .ToneNumbers, " "), "shou3 du1")
+	t.Equal(ConvertString("都是", .ToneNumbers, " "), "dou1 shi4")
+	t.Equal(ConvertString("薄荷", .ToneMarks, " "), "bò he")
+	t.Equal(ConvertString("单薄", .ToneMarks, " "), "dān bó")
+	t.Equal(ConvertString("率领", .ToneNumbers, " "), "shuai4 ling3")
+	t.Equal(ConvertString("效率", .ToneNumbers, " "), "xiao4 lv4")
+}
+
+@Test
+fun TestLongestMatchTriePrecedenceAndCustomOverrides(t: ^testing.Test) {
+	// Longer phrase beats shorter prefix in DefaultPhraseTrie
+	t.Equal(ConvertString("曾经是", .ToneNumbers, " "), "ceng2 jing1 shi4")
+	t.Equal(ConvertString("便宜货", .ToneNumbers, " "), "pian2 yi2 huo4")
+	t.Equal(ConvertString("差不多了", .ToneNumbers, " "), "cha4 bu5 duo1 le5")
+	t.Equal(ConvertString("高楼大厦", .ToneNumbers, " "), "gao1 lou2 da4 sha4")
+
+	// Custom Trie: override existing phrase & test empty no-ops
+	var custom = PhraseTrie.New()
+	t.Equal(custom.Len(), 0)
+	custom.Insert("", "a1")
+	custom.Insert("中", "")
+	t.Equal(custom.Len(), 0)
+
+	custom.Insert("重", "zhong4")
+	custom.Insert("重庆", "chong2 qing4")
+	custom.Insert("重庆市", "chong2 qing4 shi4")
+	t.Equal(custom.Len(), 3)
+
+	// Re-inserting same key updates reading without increasing phraseCount
+	custom.Insert("重", "chong2")
+	t.Equal(custom.Len(), 3)
+
+	let res = ConvertWithTrie(custom, "重庆市重", .ToneNumbers, false)
+	t.Equal(res.Len(), 4)
+	t.Equal(res[0], "chong2")
+	t.Equal(res[1], "qing4")
+	t.Equal(res[2], "shi4")
+	t.Equal(res[3], "chong2")
+
+	// Bounds checks on MatchLongest
+	let raw = "重庆".Bytes()
+	t.Assert(custom.MatchLongest(raw, -1).IsNone())
+	t.Assert(custom.MatchLongest(raw, raw.Len()).IsNone())
+	t.Assert(custom.MatchLongest(raw, raw.Len() + 10).IsNone())
+}
+
+@Test
+fun TestNonCjkPassthroughAndMixedText(t: ^testing.Test) {
+	let trie = DefaultPhraseTrie()
+	// keepNonHanzi = false strips ASCII/punctuation/emoji
+	let stripped = ConvertWithTrie(trie, "Hello, 你好 2026 🚀 世界!", .Plain, false)
+	t.Equal(stripped.Len(), 4)
+	t.Equal(stripped[0], "ni")
+	t.Equal(stripped[1], "hao")
+	t.Equal(stripped[2], "shi")
+	t.Equal(stripped[3], "jie")
+
+	// keepNonHanzi = true groups ASCII alnum tokens and preserves punctuation/emoji (skipping whitespace)
+	let kept = ConvertWithTrie(trie, "Lin22 你好, 世界🚀!", .Plain, true)
+	t.Equal(kept.Len(), 8)
+	t.Equal(kept[0], "Lin22")
+	t.Equal(kept[1], "ni")
+	t.Equal(kept[2], "hao")
+	t.Equal(kept[3], ",")
+	t.Equal(kept[4], "shi")
+	t.Equal(kept[5], "jie")
+	t.Equal(kept[6], "🚀")
+	t.Equal(kept[7], "!")
+
+	// ToSlug keeps ASCII alnum lowercased and omits punctuation/emoji
+	t.Equal(ToSlug("Lin 0.22 你好, 世界🚀!"), "lin-0-22-ni-hao-shi-jie")
+	t.Equal(ToSlug("   ---!!!   "), "")
+	t.Equal(ToAcronym("重庆银行 2026!"), "cqyh")
+}
+
+@Test
+fun TestUnicodeBoundaryAndInvalidUtf8Safety(t: ^testing.Test) {
+	// Valid 1/2/3/4-byte UTF-8 scalars
+	let s1 = "A".Bytes()
+	let d1 = DecodeUtf8Codepoint(s1, 0)
+	t.Equal(d1.cp, 0x41u32)
+	t.Equal(d1.nextPos, 1)
+
+	let s2 = "é".Bytes()
+	let d2 = DecodeUtf8Codepoint(s2, 0)
+	t.Equal(d2.cp, 0xE9u32)
+	t.Equal(d2.nextPos, 2)
+
+	let s3 = "中".Bytes()
+	let d3 = DecodeUtf8Codepoint(s3, 0)
+	t.Equal(d3.cp, 0x4E2Du32)
+	t.Equal(d3.nextPos, 3)
+
+	let s4 = "🚀".Bytes()
+	let d4 = DecodeUtf8Codepoint(s4, 0)
+	t.Equal(d4.cp, 0x1F680u32)
+	t.Equal(d4.nextPos, 4)
+
+	// Rare CJK Extension B U+20000 (4-byte, outside GB2312 table): decodes cleanly, Lookup returns .None
+	let extB: List[U8] = [0xF0u8, 0xA0u8, 0x80u8, 0x80u8]
+	let dExt = DecodeUtf8Codepoint(extB.AsSlice(), 0)
+	t.Equal(dExt.cp, 0x20000u32)
+	t.Equal(dExt.nextPos, 4)
+	t.Assert(LookupNumberedByCodepoint(0x20000u32).IsNone())
+
+	// Invalid UTF-8 sequences must return 0xFFFD and advance by 1 byte without panic
+	let badCases: List[List[U8]] = [
+		[0x80u8], [0xC0u8, 0xAFu8], [0xE0u8, 0x80u8, 0x80u8], [0xEDu8, 0xA0u8, 0x80u8],
+		[0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xE4u8, 0xB8u8], [0xF0u8, 0x9Fu8, 0x9Au8], [0xFFu8],
+	]
+	// lone continuation
+	// overlong 2-byte '/'
+	// overlong 3-byte NUL
+	// UTF-16 high surrogate U+D800
+	// > U+10FFFF
+	// truncated 3-byte Hanzi
+	// truncated 4-byte emoji
+	// illegal 0xFF byte
+	var i: I64 = 0
+	for i < badCases.Len() {
+		let d = DecodeUtf8Codepoint(badCases[i].AsSlice(), 0)
+		t.Equal(d.cp, 0xFFFDu32)
+		t.Equal(d.nextPos, 1)
+		i += 1
+	}
+
+	// Out-of-bounds and negative positions
+	let dNeg = DecodeUtf8Codepoint(s1, -5)
+	t.Equal(dNeg.cp, 0u32)
+	t.Equal(dNeg.nextPos, 0)
+	let dEnd = DecodeUtf8Codepoint(s1, 99)
+	t.Equal(dEnd.cp, 0u32)
+	t.Equal(dEnd.nextPos, s1.Len())
+}
+
+@Test
+fun TestLookupCodepointAndSplitNumberedReadings(t: ^testing.Test) {
+	t.Equal(LookupCodepoint(0x4E2Du32, .ToneMarks) ?? "", "zhōng")
+	t.Equal(LookupCodepoint(0x4E2Du32, .ToneNumbers) ?? "", "zhong1")
+	t.Equal(LookupCodepoint(0x4E2Du32, .Plain) ?? "", "zhong")
+	t.Equal(LookupCodepoint(0x4E2Du32, .FirstLetter) ?? "", "z")
+	t.Equal(LookupCodepoint(0x4E2Du32, .Initials) ?? "", "zh")
+	t.Assert(LookupCodepoint(0x0041u32, .Plain).IsNone())
+	t.Assert(LookupCodepoint(0x0000u32, .ToneMarks).IsNone())
+
+	let parts = SplitNumberedReadings("  chong2   qing4  ")
+	t.Equal(parts.Len(), 2)
+	t.Equal(parts[0], "chong2")
+	t.Equal(parts[1], "qing4")
+	t.Equal(SplitNumberedReadings("").Len(), 0)
+	t.Equal(SplitNumberedReadings("   ").Len(), 0)
+}
+
+@Test
+fun TestPinyinMatcherRankingAndLimits(t: ^testing.Test) {
+	var m = PinyinMatcher.New()
+	m.Add(1, "重庆银行")
+	m.Add(2, "重庆银行分行")
+	m.Add(3, "厦门大厦")
+	m.Add(4, "快乐音乐")
+	m.Add(5, "数据调解")
+	t.Equal(m.Len(), 5)
+
+	// Exact Hanzi scores 100 above substring Hanzi (70)
+	let exact = m.Search("重庆银行", 5)
+	t.Equal(exact.Len(), 2)
+	t.Equal(exact[0].id, 1)
+	t.Equal(exact[0].score, 100)
+	t.Equal(exact[1].id, 2)
+	t.Equal(exact[1].score, 70)
+
+	// Exact acronym scores 95 above acronym prefix (90)
+	let acro = m.Search("CQ-YH", 5)
+	t.Equal(acro.Len(), 2)
+	t.Equal(acro[0].id, 1)
+	t.Equal(acro[0].score, 95)
+	t.Equal(acro[1].id, 2)
+	t.Equal(acro[1].score, 90)
+
+	// Exact full pinyin scores 85; prefix scores 75; substring scores 50
+	let full = m.Search("xiamendasha", 5)
+	t.Equal(full.Len(), 1)
+	t.Equal(full[0].id, 3)
+	t.Equal(full[0].score, 85)
+
+	let pref = m.Search("xiam", 5)
+	t.Equal(pref.Len(), 1)
+	t.Equal(pref[0].id, 3)
+	t.Equal(pref[0].score, 75)
+
+	let sub = m.Search("dasha", 5)
+	t.Equal(sub.Len(), 1)
+	t.Equal(sub[0].id, 3)
+	t.Equal(sub[0].score, 50)
+
+	// Limit truncation & zero/negative limit
+	t.Equal(m.Search("cq", 1).Len(), 1)
+	t.Equal(m.Search("cq", 0).Len(), 0)
+	t.Equal(m.Search("cq", -3).Len(), 0)
+	t.Equal(m.Search("", 5).Len(), 0)
+	t.Equal(m.Search("   ---___", 5).Len(), 0)
+	t.Equal(m.Search("zzznotfound", 5).Len(), 0)
+}
+
+@Test
+fun TestPinyinMatcherMixedAsciiEntries(t: ^testing.Test) {
+	var m = PinyinMatcher.New()
+	m.Add(10, "Lin语言2026")
+	m.Add(11, "机器学习AI")
+	t.Equal(m.Len(), 2)
+
+	let h1 = m.Search("linyy", 5)
+	t.Assert(h1.Len() >= 1 && h1[0].id == 10, "mixed ASCII + Hanzi acronym prefix match")
+
+	let h2 = m.Search("jiqixuexiai", 5)
+	t.Equal(h2.Len(), 1)
+	t.Equal(h2[0].id, 11)
+	t.Equal(h2[0].score, 85)
+}
+
+fun PinyinWorker(workerId: I64) -> Bool {
 	var m = PinyinMatcher.New()
 	m.Add(1, "重庆银行")
 	m.Add(2, "厦门大厦")
-	m.Add(3, "快乐音乐")
-	m.Add(4, "数据调解")
-	t.Equal(m.Len(), 4)
+	var i: I64 = 0
+	for i < 60 {
+		if ConvertString("重庆银行", .ToneMarks, " ") != "chóng qìng yín háng" {
+			return false
+		}
+		if ToSlug("厦门大厦" + workerId.ToString()) != "xia-men-da-sha-" + workerId.ToString() {
+			return false
+		}
+		let hits = m.Search("cqyh", 2)
+		if hits.Len() != 1 || hits[0].id != 1 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
 
-	// Exact acronym hit
-	let h1 = m.Search("cqyh", 5)
-	t.Assert(h1.Len() >= 1 && h1[0].id == 1, "acronym cqyh must rank 重庆银行 first")
-
-	// Prefix full pinyin hit
-	let h2 = m.Search("xiam", 5)
-	t.Assert(h2.Len() >= 1 && h2[0].id == 2, "prefix xiam must rank 厦门大厦 first")
-
-	// Empty & unknown queries fail cleanly
-	t.Equal(m.Search("", 5).Len(), 0)
-	t.Equal(m.Search("zzznotfound", 5).Len(), 0)
-	t.Equal(Convert("", .Plain).Len(), 0)
+@Test
+fun TestConcurrentConversionAndMatcherRace(t: ^testing.Test) {
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 4 {
+		tasks.Push(spawn PinyinWorker(w))
+		w += 1
+	}
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Assert(tasks[i].Join(), "concurrent pinyin worker " + i.ToString())
+		i += 1
+	}
 }

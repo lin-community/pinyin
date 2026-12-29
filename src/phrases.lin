@@ -62,11 +62,14 @@ def PhraseTrie {
 
 	/// Finds the longest registered phrase starting at byte offset `start` in `raw`.
 	pub fun MatchLongest(self, raw: Slice[U8], start: I64) -> ?PhraseMatch {
+		let n = raw.Len()
+		if start < 0 || start >= n {
+			return .None
+		}
 		var cur: I64 = 0
 		var bestEnd: I64 = -1
 		var bestReading = ""
 		var i = start
-		let n = raw.Len()
 		for i < n {
 			let key = raw[i] as I64
 			match self.nodes[cur].children.Get(key) {

@@ -6,6 +6,9 @@
 //! - 5 output styles: `ToneMarks`, `ToneNumbers`, `Plain`, `FirstLetter`, `Initials`
 //! - `PinyinMatcher` prefix / acronym / full-pinyin fuzzy search index
 
+/// Package version synchronized with `lin.toml`.
+pub const VERSION: String = "0.1.1"
+
 /// Output format styles for converted Hanzi syllables.
 pub enum PinyinStyle {
 	ToneMarks
@@ -25,6 +28,9 @@ pub struct DecodedUtf8 {
 /// Returns `(codepoint, nextPos)`. Invalid bytes advance by 1 byte with codepoint `0xFFFD`.
 pub fun DecodeUtf8Codepoint(raw: Slice[U8], pos: I64) -> DecodedUtf8 {
 	let n = raw.Len()
+	if pos < 0 {
+		return DecodedUtf8{ cp: 0u32; nextPos: 0 }
+	}
 	if pos >= n {
 		return DecodedUtf8{ cp: 0u32; nextPos: n }
 	}

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.0`, `Lin >= 0.22.0`) with **3,774** GB2312 Level-1 + common Hanzi Mandarin readings packed in `.rodata` (`4,734 B` ASCII syllable blob, `O(log n)` binary search), **224** curated polyphone phrases with longest-match Trie disambiguation, 5 output styles, and `PinyinMatcher` prefix/acronym search.
+Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.1`, `Lin >= 0.22.0-rc.1`) with **3,774** GB2312 Level-1 + common Hanzi Mandarin readings packed in `.rodata` (`4,734 B` ASCII syllable blob, `O(log n)` binary search), **224** curated polyphone phrases with longest-match Trie disambiguation, 5 output styles, and `PinyinMatcher` prefix/acronym search.
 
 ## Features
 

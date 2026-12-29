@@ -1,0 +1,21 @@
+# lin-community/pinyin
+
+Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.1`, `Lin >= 0.22.0-rc.1`).
+
+## Key Public API (`import pinyin`)
+- `VERSION: String` (`"0.1.1"`)
+- `PinyinStyle`: `.ToneMarks`, `.ToneNumbers`, `.Plain`, `.FirstLetter`, `.Initials`
+- `Convert(text: String, style: PinyinStyle) -> List[String]`
+- `ConvertString(text: String, style: PinyinStyle, sep: String) -> String`
+- `ConvertWithTrie(trie: PhraseTrie, text: String, style: PinyinStyle, keepNonHanzi: Bool) -> List[String]`
+- `ToAcronym(text: String) -> String`
+- `ToSlug(text: String) -> String`
+- `LookupCodepoint(cp: U32, style: PinyinStyle) -> ?String`
+- `LookupNumberedByCodepoint(cp: U32) -> ?String`
+- `FormatSyllable(numbered: String, style: PinyinStyle) -> String`
+- `NumberedToToneMarks(numbered: String) -> String`
+- `SplitNumberedReadings(raw: String) -> List[String]`
+- `DecodeUtf8Codepoint(raw: Slice[U8], pos: I64) -> DecodedUtf8`
+- `PhraseTrie`: `New()`, `Len()`, `Insert(phrase, numberedReading)`, `MatchLongest(raw, start)`
+- `DefaultPhraseTrie() -> PhraseTrie` (224 curated polyphone phrases)
+- `PinyinMatcher`: `New()`, `Len()`, `Add(id, text)`, `Search(query, limit) -> List[MatcherHit]`
