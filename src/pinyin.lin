@@ -1,0 +1,455 @@
+//! Zero-dependency pure-Lin Hanzi-to-Pinyin conversion engine.
+//!
+//! Features:
+//! - 3,774 GB2312 Level-1 + common Hanzi Mandarin readings packed in `.rodata` (`O(log n)` lookup)
+//! - 220+ curated polyphone phrases with longest-match Trie disambiguation
+//! - 5 output styles: `ToneMarks`, `ToneNumbers`, `Plain`, `FirstLetter`, `Initials`
+//! - `PinyinMatcher` prefix / acronym / full-pinyin fuzzy search index
+
+/// Output format styles for converted Hanzi syllables.
+pub enum PinyinStyle {
+	ToneMarks
+	ToneNumbers
+	Plain
+	FirstLetter
+	Initials
+}
+
+/// Decoded UTF-8 scalar value and byte offset of the following character.
+pub struct DecodedUtf8 {
+	pub cp: U32
+	pub nextPos: I64
+}
+
+/// Decodes one UTF-8 scalar value starting at `pos` inside `raw`.
+/// Returns `(codepoint, nextPos)`. Invalid bytes advance by 1 byte with codepoint `0xFFFD`.
+pub fun DecodeUtf8Codepoint(raw: Slice[U8], pos: I64) -> DecodedUtf8 {
+	let n = raw.Len()
+	if pos >= n {
+		return DecodedUtf8{ cp: 0u32; nextPos: n }
+	}
+	let b0 = raw[pos] as U32
+	if b0 < 0x80u32 {
+		return DecodedUtf8{ cp: b0; nextPos: pos + 1 }
+	}
+	if b0 >= 0xC2u32 && b0 <= 0xDFu32 && pos + 1 < n {
+		let b1 = raw[pos + 1] as U32
+		if (b1 & 0xC0u32) == 0x80u32 {
+			return DecodedUtf8{ cp: ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32); nextPos: pos + 2 }
+		}
+	} else if b0 >= 0xE0u32 && b0 <= 0xEFu32 && pos + 2 < n {
+		let b1 = raw[pos + 1] as U32
+		let b2 = raw[pos + 2] as U32
+		if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 {
+			let cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32)
+			if cp >= 0x800u32 && !(cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+				return DecodedUtf8{ cp: cp; nextPos: pos + 3 }
+			}
+		}
+	} else if b0 >= 0xF0u32 && b0 <= 0xF4u32 && pos + 3 < n {
+		let b1 = raw[pos + 1] as U32
+		let b2 = raw[pos + 2] as U32
+		let b3 = raw[pos + 3] as U32
+		if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 && (b3 & 0xC0u32) == 0x80u32 {
+			let cp = ((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32)
+			if cp >= 0x10000u32 && cp <= 0x10FFFFu32 {
+				return DecodedUtf8{ cp: cp; nextPos: pos + 4 }
+			}
+		}
+	}
+	DecodedUtf8{ cp: 0xFFFDu32; nextPos: pos + 1 }
+}
+
+/// Binary searches the compact `.rodata` table for `cp`'s numbered ASCII reading (e.g. `"zhong1"`).
+pub fun LookupNumberedByCodepoint(cp: U32) -> ?String {
+	var lo: I64 = 0
+	var hi: I64 = HANZI_TABLE_COUNT - 1
+	for lo <= hi {
+		let mid = lo + (hi - lo) / 2
+		let cur = HANZI_CPS[mid]
+		if cur == cp {
+			let sid = HANZI_SYL_IDS[mid] as I64
+			let off = SYL_OFFSETS[sid] as I64
+			let len = SYL_LENS[sid] as I64
+			return .Some(String.FromBytes(SYL_BLOB[off..off + len]))
+		}
+		if cur < cp {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	.None
+}
+
+fun ToneMarkVowel(vowel: U8, tone: I64) -> String {
+	if vowel == b'a' {
+		if tone == 1 {
+			return "ā"
+		}
+		if tone == 2 {
+			return "á"
+		}
+		if tone == 3 {
+			return "ǎ"
+		}
+		if tone == 4 {
+			return "à"
+		}
+		return "a"
+	}
+	if vowel == b'o' {
+		if tone == 1 {
+			return "ō"
+		}
+		if tone == 2 {
+			return "ó"
+		}
+		if tone == 3 {
+			return "ǒ"
+		}
+		if tone == 4 {
+			return "ò"
+		}
+		return "o"
+	}
+	if vowel == b'e' {
+		if tone == 1 {
+			return "ē"
+		}
+		if tone == 2 {
+			return "é"
+		}
+		if tone == 3 {
+			return "ě"
+		}
+		if tone == 4 {
+			return "è"
+		}
+		return "e"
+	}
+	if vowel == b'i' {
+		if tone == 1 {
+			return "ī"
+		}
+		if tone == 2 {
+			return "í"
+		}
+		if tone == 3 {
+			return "ǐ"
+		}
+		if tone == 4 {
+			return "ì"
+		}
+		return "i"
+	}
+	if vowel == b'u' {
+		if tone == 1 {
+			return "ū"
+		}
+		if tone == 2 {
+			return "ú"
+		}
+		if tone == 3 {
+			return "ǔ"
+		}
+		if tone == 4 {
+			return "ù"
+		}
+		return "u"
+	}
+	if vowel == b'v' {
+		if tone == 1 {
+			return "ǖ"
+		}
+		if tone == 2 {
+			return "ǘ"
+		}
+		if tone == 3 {
+			return "ǚ"
+		}
+		if tone == 4 {
+			return "ǜ"
+		}
+		return "ü"
+	}
+	String.FromBytes([vowel])
+}
+
+/// Applies standard Hanyu Pinyin tone placement rules to a numbered ASCII syllable (e.g. `"zhong1"` -> `"zhōng"`).
+pub fun NumberedToToneMarks(numbered: String) -> String {
+	let n = numbered.Len()
+	if n == 0 {
+		return ""
+	}
+	let last = numbered.ByteAt(n - 1)
+	var tone: I64 = 5
+	var bodyEnd = n
+	if last >= b'1' && last <= b'5' {
+		tone = (last - b'0') as I64
+		bodyEnd = n - 1
+	}
+	if bodyEnd <= 0 {
+		return ""
+	}
+	// Find which vowel index receives the tone mark (standard rules: a/e, ou->o, else last vowel).
+	var targetIdx: I64 = -1
+	var i: I64 = 0
+	for i < bodyEnd {
+		let b = numbered.ByteAt(i)
+		if b == b'a' || b == b'e' {
+			targetIdx = i
+			break
+		}
+		i += 1
+	}
+	if targetIdx < 0 {
+		i = 0
+		for i + 1 < bodyEnd {
+			if numbered.ByteAt(i) == b'o' && numbered.ByteAt(i + 1) == b'u' {
+				targetIdx = i
+				break
+			}
+			i += 1
+		}
+	}
+	if targetIdx < 0 {
+		i = bodyEnd - 1
+		for i >= 0 {
+			let b = numbered.ByteAt(i)
+			if b == b'i' || b == b'o' || b == b'u' || b == b'v' {
+				targetIdx = i
+				break
+			}
+			i -= 1
+		}
+	}
+	let sb = StringBuilder.New()
+	i = 0
+	for i < bodyEnd {
+		let b = numbered.ByteAt(i)
+		if i == targetIdx && tone >= 1 && tone <= 4 {
+			sb.Append(ToneMarkVowel(b, tone))
+		} else if b == b'v' {
+			sb.Append("ü")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Formats a numbered ASCII syllable (e.g. `"zhong1"`, `"nv3"`) into the requested `PinyinStyle`.
+pub fun FormatSyllable(numbered: String, style: PinyinStyle) -> String {
+	let n = numbered.Len()
+	if n == 0 {
+		return ""
+	}
+	match style {
+		.ToneNumbers => numbered
+		.ToneMarks => NumberedToToneMarks(numbered)
+		.Plain => {
+			let last = numbered.ByteAt(n - 1)
+			let bodyEnd = if last >= b'1' && last <= b'5' {
+				n - 1
+			} else {
+				n
+			}
+			let sb = StringBuilder.New()
+			var i: I64 = 0
+			for i < bodyEnd {
+				let b = numbered.ByteAt(i)
+				if b == b'v' {
+					sb.Append("u")
+				} else {
+					sb.AppendByte(b)
+				}
+				i += 1
+			}
+			sb.Build()
+		}
+		.FirstLetter => {
+			let b = numbered.ByteAt(0)
+			if b == b'v' {
+				"v"
+			} else {
+				String.FromBytes([b])
+			}
+		}
+		.Initials => {
+			let b0 = numbered.ByteAt(0)
+			if b0 == b'a' || b0 == b'e' || b0 == b'o' {
+				return ""
+			}
+			let last = numbered.ByteAt(n - 1)
+			let bodyEnd = if last >= b'1' && last <= b'5' {
+				n - 1
+			} else {
+				n
+			}
+			if bodyEnd >= 2 {
+				let b1 = numbered.ByteAt(1)
+				if (b0 == b'z' || b0 == b'c' || b0 == b's') && b1 == b'h' {
+					return String.FromBytes([b0, b1])
+				}
+			}
+			String.FromBytes([b0])
+		}
+	}
+}
+
+/// Splits a space-delimited numbered reading string (e.g. `"chong2 qing4"`) into syllables.
+pub fun SplitNumberedReadings(raw: String) -> List[String] {
+	let out: List[String] = []
+	let bs = raw.Bytes()
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= bs.Len() {
+		if i == bs.Len() || bs[i] == b' ' {
+			if i > start {
+				out.Push(String.FromBytes(bs[start..i]))
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	out
+}
+
+/// Converts a single Hanzi codepoint to its default reading in `style`.
+pub fun LookupCodepoint(cp: U32, style: PinyinStyle) -> ?String {
+	match LookupNumberedByCodepoint(cp) {
+		.Some(num) => .Some(FormatSyllable(num, style))
+		.None => .None
+	}
+}
+
+/// Converts UTF-8 `text` into a list of Pinyin syllables using phrase-level Trie
+/// polyphone disambiguation (`DefaultPhraseTrie()`). Non-Hanzi ASCII tokens are kept
+/// as-is when `keepNonHanzi` is `true`.
+pub fun ConvertWithTrie(trie: PhraseTrie, text: String, style: PinyinStyle, keepNonHanzi: Bool) -> List[String] {
+	let raw = text.Bytes()
+	let n = raw.Len()
+	let out: List[String] = []
+	var pos: I64 = 0
+	for pos < n {
+		// 1. Try longest-match polyphone phrase in Trie.
+		match trie.MatchLongest(raw, pos) {
+			.Some(hit) => {
+				let syls = SplitNumberedReadings(hit.reading)
+				var si: I64 = 0
+				for si < syls.Len() {
+					out.Push(FormatSyllable(syls[si], style))
+					si += 1
+				}
+				pos = hit.endByte
+				continue
+			}
+			.None => {}
+		}
+		// 2. Single codepoint lookup.
+		let decoded = DecodeUtf8Codepoint(raw, pos)
+		let cp = decoded.cp
+		let nextPos = decoded.nextPos
+		match LookupNumberedByCodepoint(cp) {
+			.Some(num) => {
+				out.Push(FormatSyllable(num, style))
+				pos = nextPos
+			}
+			.None => {
+				if keepNonHanzi {
+					if cp < 0x80u32 {
+						let b = raw[pos]
+						if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
+							let start = pos
+							var end = pos + 1
+							for end < n {
+								let c = raw[end]
+								if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') {
+									end += 1
+								} else {
+									break
+								}
+							}
+							out.Push(String.FromBytes(raw[start..end]))
+							pos = end
+							continue
+						}
+					}
+					if nextPos > pos {
+						let piece = String.FromBytes(raw[pos..nextPos])
+						if piece != " " && piece != "\t" && piece != "\n" && piece != "\r" {
+							out.Push(piece)
+						}
+					}
+				}
+				pos = nextPos
+			}
+		}
+	}
+	out
+}
+
+/// Converts UTF-8 `text` into a list of Pinyin syllables with built-in polyphone disambiguation.
+pub fun Convert(text: String, style: PinyinStyle) -> List[String] {
+	ConvertWithTrie(DefaultPhraseTrie(), text, style, false)
+}
+
+/// Converts UTF-8 `text` to a joined string using `sep` (e.g. `" "` or `"-"`).
+pub fun ConvertString(text: String, style: PinyinStyle, sep: String) -> String {
+	let items = ConvertWithTrie(DefaultPhraseTrie(), text, style, false)
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < items.Len() {
+		if i > 0 {
+			sb.Append(sep)
+		}
+		sb.Append(items[i])
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Returns the concatenated lowercase initials/first-letters acronym (e.g. `"重庆银行"` -> `"cqyh"`).
+pub fun ToAcronym(text: String) -> String {
+	ConvertString(text, .FirstLetter, "")
+}
+
+/// Returns a lowercase ASCII hyphen-delimited slug (e.g. `"你好世界"` -> `"ni-hao-shi-jie"`).
+pub fun ToSlug(text: String) -> String {
+	let items = ConvertWithTrie(DefaultPhraseTrie(), text, .Plain, true)
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < items.Len() {
+		let s = items[i]
+		let bs = s.Bytes()
+		var hasAlnum = false
+		var bi: I64 = 0
+		for bi < bs.Len() {
+			let c = bs[bi]
+			if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') {
+				hasAlnum = true
+				break
+			}
+			bi += 1
+		}
+		if hasAlnum {
+			if sb.Len() > 0 {
+				sb.AppendByte(b'-')
+			}
+			bi = 0
+			for bi < bs.Len() {
+				let c = bs[bi]
+				if c >= b'A' && c <= b'Z' {
+					sb.AppendByte(c + 32u8)
+				} else if (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') {
+					sb.AppendByte(c)
+				}
+				bi += 1
+			}
+		}
+		i += 1
+	}
+	sb.Build()
+}

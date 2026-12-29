@@ -1,0 +1,68 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestTableSizeAndBasicStyles(t: ^testing.Test) {
+	t.Assert(HANZI_TABLE_COUNT >= 3755, "table must contain 3,755+ GB2312/CJK Hanzi")
+	t.Assert(DefaultPhraseTrie().Len() >= 200, "polyphone phrase Trie must contain 200+ phrases")
+
+	t.Equal(ConvertString("你好世界", .ToneMarks, " "), "nǐ hǎo shì jiè")
+	t.Equal(ConvertString("你好世界", .ToneNumbers, " "), "ni3 hao3 shi4 jie4")
+	t.Equal(ConvertString("你好世界", .Plain, " "), "ni hao shi jie")
+	t.Equal(ConvertString("你好世界", .FirstLetter, ""), "nhsj")
+	t.Equal(ConvertString("你好世界", .Initials, " "), "n h sh j")
+	t.Equal(ToSlug("你好世界"), "ni-hao-shi-jie")
+	t.Equal(ToAcronym("中国"), "zg")
+	t.Equal(FormatSyllable("nv3", .ToneMarks), "nǚ")
+	t.Equal(FormatSyllable("lv4", .ToneMarks), "lǜ")
+}
+
+@Test
+fun TestPolyphonePhraseDisambiguation(t: ^testing.Test) {
+	t.Equal(ConvertString("重庆", .Plain, " "), "chong qing")
+	t.Equal(ConvertString("重要", .Plain, " "), "zhong yao")
+	t.Equal(ConvertString("银行", .Plain, " "), "yin hang")
+	t.Equal(ConvertString("行走", .Plain, " "), "xing zou")
+	t.Equal(ConvertString("音乐", .Plain, " "), "yin yue")
+	t.Equal(ConvertString("快乐", .Plain, " "), "kuai le")
+	t.Equal(ConvertString("成长", .Plain, " "), "cheng zhang")
+	t.Equal(ConvertString("长度", .Plain, " "), "chang du")
+	t.Equal(ConvertString("朝阳", .Plain, " "), "zhao yang")
+	t.Equal(ConvertString("朝向", .Plain, " "), "chao xiang")
+	t.Equal(ConvertString("厦门", .Plain, " "), "xia men")
+	t.Equal(ConvertString("大厦", .Plain, " "), "da sha")
+	t.Equal(ConvertString("便宜", .Plain, " "), "pian yi")
+	t.Equal(ConvertString("方便", .Plain, " "), "fang bian")
+	t.Equal(ConvertString("调解", .Plain, " "), "tiao jie")
+	t.Equal(ConvertString("调查", .Plain, " "), "diao cha")
+	t.Equal(ConvertString("处理", .Plain, " "), "chu li")
+	t.Equal(ConvertString("到处", .Plain, " "), "dao chu")
+	t.Equal(ConvertString("会计", .Plain, " "), "kuai ji")
+	t.Equal(ConvertString("会议", .Plain, " "), "hui yi")
+	t.Equal(ConvertString("频率", .ToneMarks, " "), "pín lǜ")
+	t.Equal(ConvertString("重庆银行", .Plain, " "), "chong qing yin hang")
+}
+
+@Test
+fun TestPinyinMatcherSearchAndEdgeCases(t: ^testing.Test) {
+	var m = PinyinMatcher.New()
+	m.Add(1, "重庆银行")
+	m.Add(2, "厦门大厦")
+	m.Add(3, "快乐音乐")
+	m.Add(4, "数据调解")
+	t.Equal(m.Len(), 4)
+
+	// Exact acronym hit
+	let h1 = m.Search("cqyh", 5)
+	t.Assert(h1.Len() >= 1 && h1[0].id == 1, "acronym cqyh must rank 重庆银行 first")
+
+	// Prefix full pinyin hit
+	let h2 = m.Search("xiam", 5)
+	t.Assert(h2.Len() >= 1 && h2[0].id == 2, "prefix xiam must rank 厦门大厦 first")
+
+	// Empty & unknown queries fail cleanly
+	t.Equal(m.Search("", 5).Len(), 0)
+	t.Equal(m.Search("zzznotfound", 5).Len(), 0)
+	t.Equal(Convert("", .Plain).Len(), 0)
+}

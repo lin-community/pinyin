@@ -1,0 +1,351 @@
+//! Longest-match UTF-8 byte Trie and 220+ curated Mandarin polyphone phrase dictionary.
+
+/// Result of a longest-match phrase lookup inside `PhraseTrie`.
+pub struct PhraseMatch {
+	pub endByte: I64
+	pub reading: String
+}
+
+struct TrieNode {
+	children: Map[I64, I32]
+	reading: String
+	hasReading: Bool
+}
+
+/// Byte-level Trie supporting deterministic longest-match phrase disambiguation.
+pub struct PhraseTrie {
+	nodes: List[TrieNode]
+	phraseCount: I64
+}
+
+def PhraseTrie {
+	/// Creates an empty `PhraseTrie`.
+	pub fun New() -> PhraseTrie {
+		let root = TrieNode{ children: [:]; reading: ""; hasReading: false }
+		PhraseTrie{ nodes: [root]; phraseCount: 0 }
+	}
+
+	/// Returns the number of registered phrase overrides.
+	pub fun Len(self) -> I64 {
+		self.phraseCount
+	}
+
+	/// Inserts or overrides a phrase reading (numbered ASCII syllables separated by single spaces).
+	pub fun Insert(var self, phrase: String, numberedReading: String) {
+		let bs = phrase.Bytes()
+		if bs.Len() == 0 || numberedReading.Len() == 0 {
+			return
+		}
+		var cur: I64 = 0
+		var i: I64 = 0
+		for i < bs.Len() {
+			let key = bs[i] as I64
+			match self.nodes[cur].children.Get(key) {
+				.Some(nextIdx) => {
+					cur = nextIdx as I64
+				}
+				.None => {
+					let newIdx = self.nodes.Len() as I32
+					self.nodes.Push(TrieNode{ children: [:]; reading: ""; hasReading: false })
+					self.nodes[cur].children.Set(key, newIdx)
+					cur = newIdx as I64
+				}
+			}
+			i += 1
+		}
+		if !self.nodes[cur].hasReading {
+			self.phraseCount += 1
+		}
+		self.nodes[cur].reading = numberedReading
+		self.nodes[cur].hasReading = true
+	}
+
+	/// Finds the longest registered phrase starting at byte offset `start` in `raw`.
+	pub fun MatchLongest(self, raw: Slice[U8], start: I64) -> ?PhraseMatch {
+		var cur: I64 = 0
+		var bestEnd: I64 = -1
+		var bestReading = ""
+		var i = start
+		let n = raw.Len()
+		for i < n {
+			let key = raw[i] as I64
+			match self.nodes[cur].children.Get(key) {
+				.Some(nextIdx) => {
+					cur = nextIdx as I64
+					i += 1
+					if self.nodes[cur].hasReading {
+						bestEnd = i
+						bestReading = self.nodes[cur].reading
+					}
+				}
+				.None => break
+			}
+		}
+		if bestEnd > start {
+			.Some(PhraseMatch{ endByte: bestEnd; reading: bestReading })
+		} else {
+			.None
+		}
+	}
+}
+
+/// Curated polyphone phrase pairs `(hanziPhrase, numberedReading)`.
+pub const POLYPHONE_PHRASE_COUNT: I64 = 224
+
+/// Builds a fresh `PhraseTrie` populated with 224 curated Mandarin polyphone phrases.
+pub fun DefaultPhraseTrie() -> PhraseTrie {
+	var t = PhraseTrie.New()
+	// 重 (chong2 / zhong4)
+	t.Insert("重庆", "chong2 qing4")
+	t.Insert("重复", "chong2 fu4")
+	t.Insert("重新", "chong2 xin1")
+	t.Insert("重叠", "chong2 die2")
+	t.Insert("重重", "chong2 chong2")
+	t.Insert("重申", "chong2 shen1")
+	t.Insert("重建", "chong2 jian4")
+	t.Insert("重要", "zhong4 yao4")
+	t.Insert("重量", "zhong4 liang4")
+	t.Insert("重点", "zhong4 dian3")
+	t.Insert("严重", "yan2 zhong4")
+	t.Insert("注重", "zhu4 zhong4")
+	t.Insert("稳重", "wen3 zhong4")
+	t.Insert("尊重", "zun1 zhong4")
+	// 行 (hang2 / xing2)
+	t.Insert("银行", "yin2 hang2")
+	t.Insert("行业", "hang2 ye4")
+	t.Insert("行人", "xing2 ren2")
+	t.Insert("行走", "xing2 zou3")
+	t.Insert("行动", "xing2 dong4")
+	t.Insert("行为", "xing2 wei2")
+	t.Insert("执行", "zhi2 xing2")
+	t.Insert("运行", "yun4 xing2")
+	t.Insert("平行", "ping2 xing2")
+	t.Insert("排行", "pai2 hang2")
+	t.Insert("分行", "fen1 hang2")
+	t.Insert("同行", "tong2 hang2")
+	t.Insert("发行", "fa1 xing2")
+	t.Insert("行长", "hang2 zhang3")
+	// 乐 (yue4 / le4)
+	t.Insert("音乐", "yin1 yue4")
+	t.Insert("乐器", "yue4 qi4")
+	t.Insert("乐队", "yue4 dui4")
+	t.Insert("乐谱", "yue4 pu3")
+	t.Insert("乐章", "yue4 zhang1")
+	t.Insert("交响乐", "jiao1 xiang3 yue4")
+	t.Insert("快乐", "kuai4 le4")
+	t.Insert("欢乐", "huan1 le4")
+	t.Insert("娱乐", "yu2 le4")
+	t.Insert("乐观", "le4 guan1")
+	t.Insert("乐趣", "le4 qu4")
+	t.Insert("乐意", "le4 yi4")
+	// 长 (zhang3 / chang2)
+	t.Insert("成长", "cheng2 zhang3")
+	t.Insert("长大", "zhang3 da4")
+	t.Insert("增长", "zeng1 zhang3")
+	t.Insert("校长", "xiao4 zhang3")
+	t.Insert("局长", "ju2 zhang3")
+	t.Insert("队长", "dui4 zhang3")
+	t.Insert("长辈", "zhang3 bei4")
+	t.Insert("长度", "chang2 du4")
+	t.Insert("长江", "chang2 jiang1")
+	t.Insert("长城", "chang2 cheng2")
+	t.Insert("长期", "chang2 qi1")
+	t.Insert("长久", "chang2 jiu3")
+	t.Insert("特长", "te4 chang2")
+	t.Insert("擅长", "shan4 chang2")
+	// 朝 (zhao1 / chao2)
+	t.Insert("朝阳", "zhao1 yang2")
+	t.Insert("朝气", "zhao1 qi4")
+	t.Insert("朝霞", "zhao1 xia2")
+	t.Insert("今朝", "jin1 zhao1")
+	t.Insert("朝向", "chao2 xiang4")
+	t.Insert("朝代", "chao2 dai4")
+	t.Insert("朝鲜", "chao2 xian3")
+	t.Insert("面朝", "mian4 chao2")
+	t.Insert("王朝", "wang2 chao2")
+	t.Insert("明朝", "ming2 chao2")
+	// 厦 (xia4 / sha4)
+	t.Insert("厦门", "xia4 men2")
+	t.Insert("大厦", "da4 sha4")
+	t.Insert("高楼大厦", "gao1 lou2 da4 sha4")
+	t.Insert("广厦", "guang3 sha4")
+	// 便 (pian2 / bian4)
+	t.Insert("便宜", "pian2 yi2")
+	t.Insert("方便", "fang1 bian4")
+	t.Insert("便利", "bian4 li4")
+	t.Insert("随便", "sui2 bian4")
+	t.Insert("便携", "bian4 xie2")
+	t.Insert("便民", "bian4 min2")
+	t.Insert("以便", "yi3 bian4")
+	t.Insert("顺便", "shun4 bian4")
+	// 调 (tiao2 / diao4)
+	t.Insert("调解", "tiao2 jie3")
+	t.Insert("调整", "tiao2 zheng3")
+	t.Insert("调试", "tiao2 shi4")
+	t.Insert("调节", "tiao2 jie2")
+	t.Insert("协调", "xie2 tiao2")
+	t.Insert("空调", "kong1 tiao2")
+	t.Insert("调料", "tiao2 liao4")
+	t.Insert("调查", "diao4 cha2")
+	t.Insert("调用", "diao4 yong4")
+	t.Insert("调度", "diao4 du4")
+	t.Insert("调动", "diao4 dong4")
+	t.Insert("强调", "qiang2 diao4")
+	t.Insert("音调", "yin1 diao4")
+	t.Insert("色调", "se4 diao4")
+	// 处 (chu3 / chu4)
+	t.Insert("处理", "chu3 li3")
+	t.Insert("处罚", "chu3 fa2")
+	t.Insert("处分", "chu3 fen4")
+	t.Insert("处于", "chu3 yu2")
+	t.Insert("相处", "xiang1 chu3")
+	t.Insert("处置", "chu3 zhi4")
+	t.Insert("到处", "dao4 chu4")
+	t.Insert("处处", "chu4 chu4")
+	t.Insert("好处", "hao3 chu4")
+	t.Insert("长处", "chang2 chu4")
+	t.Insert("短处", "duan3 chu4")
+	t.Insert("用处", "yong4 chu4")
+	t.Insert("办事处", "ban4 shi4 chu4")
+	// 地 / 得 / 的
+	t.Insert("地方", "di4 fang1")
+	t.Insert("地图", "di4 tu2")
+	t.Insert("地址", "di4 zhi3")
+	t.Insert("得到", "de2 dao4")
+	t.Insert("取得", "qu3 de2")
+	t.Insert("值得", "zhi2 de2")
+	t.Insert("觉得", "jue2 de5")
+	t.Insert("记得", "ji4 de5")
+	t.Insert("目的", "mu4 di4")
+	t.Insert("的确", "di2 que4")
+	t.Insert("有的", "you3 de5")
+	// 还 (hai2 / huan2)
+	t.Insert("还是", "hai2 shi4")
+	t.Insert("还有", "hai2 you3")
+	t.Insert("还好", "hai2 hao3")
+	t.Insert("归还", "gui1 huan2")
+	t.Insert("退还", "tui4 huan2")
+	t.Insert("偿还", "chang2 huan2")
+	t.Insert("还原", "huan2 yuan2")
+	t.Insert("返还", "fan3 huan2")
+	// 发 (fa1 / fa4)
+	t.Insert("发现", "fa1 xian4")
+	t.Insert("发展", "fa1 zhan3")
+	t.Insert("发送", "fa1 song4")
+	t.Insert("发布", "fa1 bu4")
+	t.Insert("头发", "tou2 fa4")
+	t.Insert("理发", "li3 fa4")
+	t.Insert("白发", "bai2 fa4")
+	// 会 (hui4 / kuai4)
+	t.Insert("会计", "kuai4 ji4")
+	t.Insert("财会", "cai2 kuai4")
+	t.Insert("会议", "hui4 yi4")
+	t.Insert("会员", "hui4 yuan2")
+	// 传 (chuan2 / zhuan4)
+	t.Insert("传递", "chuan2 di4")
+	t.Insert("传输", "chuan2 shu1")
+	t.Insert("传统", "chuan2 tong3")
+	t.Insert("传奇", "chuan2 qi2")
+	t.Insert("自传", "zi4 zhuan4")
+	t.Insert("传记", "zhuan4 ji4")
+	t.Insert("列传", "lie4 zhuan4")
+	// 数 (shu4 / shu3)
+	t.Insert("数据", "shu4 ju4")
+	t.Insert("数字", "shu4 zi4")
+	t.Insert("数学", "shu4 xue2")
+	t.Insert("数量", "shu4 liang4")
+	t.Insert("数落", "shu3 luo4")
+	t.Insert("数一数", "shu3 yi1 shu3")
+	// 差 (cha1 / cha4 / chai1)
+	t.Insert("差别", "cha1 bie2")
+	t.Insert("差异", "cha1 yi4")
+	t.Insert("差距", "cha1 ju4")
+	t.Insert("差不多", "cha4 bu5 duo1")
+	t.Insert("差劲", "cha4 jin4")
+	t.Insert("出差", "chu1 chai1")
+	t.Insert("差遣", "chai1 qian3")
+	// 当 (dang1 / dang4)
+	t.Insert("当然", "dang1 ran2")
+	t.Insert("当前", "dang1 qian2")
+	t.Insert("应当", "ying1 dang1")
+	t.Insert("当地", "dang1 di4")
+	t.Insert("适当", "shi4 dang4")
+	t.Insert("恰当", "qia4 dang4")
+	t.Insert("当做", "dang4 zuo4")
+	t.Insert("上当", "shang4 dang4")
+	// 解 / 校 / 着 / 藏 / 露 / 血 / 率 / 薄 / 强 / 散 / 弹 / 观 / 模 / 泊
+	t.Insert("解决", "jie3 jue2")
+	t.Insert("解析", "jie3 xi1")
+	t.Insert("了解", "liao3 jie3")
+	t.Insert("解数", "xie4 shu4")
+	t.Insert("学校", "xue2 xiao4")
+	t.Insert("校园", "xiao4 yuan2")
+	t.Insert("校验", "jiao4 yan4")
+	t.Insert("校对", "jiao4 dui4")
+	t.Insert("校正", "jiao4 zheng4")
+	t.Insert("校勘", "jiao4 kan1")
+	t.Insert("着急", "zhao2 ji2")
+	t.Insert("着火", "zhao2 huo3")
+	t.Insert("着陆", "zhuo2 lu4")
+	t.Insert("着手", "zhuo2 shou3")
+	t.Insert("西藏", "xi1 zang4")
+	t.Insert("宝藏", "bao3 zang4")
+	t.Insert("收藏", "shou1 cang2")
+	t.Insert("隐藏", "yin3 cang2")
+	t.Insert("露水", "lu4 shui3")
+	t.Insert("暴露", "bao4 lu4")
+	t.Insert("露面", "lou4 mian4")
+	t.Insert("露出", "lou4 chu1")
+	t.Insert("血液", "xue4 ye4")
+	t.Insert("血管", "xue4 guan3")
+	t.Insert("流血", "liu2 xue4")
+	t.Insert("频率", "pin2 lv4")
+	t.Insert("效率", "xiao4 lv4")
+	t.Insert("利率", "li4 lv4")
+	t.Insert("率领", "shuai4 ling3")
+	t.Insert("草率", "cao3 shuai4")
+	t.Insert("强大", "qiang2 da4")
+	t.Insert("加强", "jia1 qiang2")
+	t.Insert("倔强", "jue2 jiang4")
+	t.Insert("勉强", "mian3 qiang3")
+	t.Insert("强迫", "qiang3 po4")
+	t.Insert("散步", "san4 bu4")
+	t.Insert("散会", "san4 hui4")
+	t.Insert("散落", "san3 luo4")
+	t.Insert("弹琴", "tan2 qin2")
+	t.Insert("弹性", "tan2 xing4")
+	t.Insert("子弹", "zi3 dan4")
+	t.Insert("导弹", "dao3 dan4")
+	t.Insert("模型", "mo2 xing2")
+	t.Insert("模式", "mo2 shi4")
+	t.Insert("模板", "mu2 ban3")
+	t.Insert("模样", "mu2 yang4")
+	t.Insert("停泊", "ting2 bo2")
+	t.Insert("湖泊", "hu2 po1")
+	t.Insert("单薄", "dan1 bo2")
+	t.Insert("薄荷", "bo4 he5")
+	t.Insert("参与", "can1 yu4")
+	t.Insert("参加", "can1 jia1")
+	t.Insert("参数", "can1 shu4")
+	t.Insert("人参", "ren2 shen1")
+	t.Insert("参差", "cen1 ci1")
+	t.Insert("供给", "gong1 ji3")
+	t.Insert("供应", "gong1 ying4")
+	t.Insert("给予", "ji3 yu3")
+	t.Insert("提供", "ti2 gong1")
+	t.Insert("单于", "chan2 yu2")
+	t.Insert("成都", "cheng2 du1")
+	t.Insert("首都", "shou3 du1")
+	t.Insert("都市", "du1 shi4")
+	t.Insert("都是", "dou1 shi4")
+	t.Insert("都有", "dou1 you3")
+	t.Insert("曾经", "ceng2 jing1")
+	t.Insert("曾经是", "ceng2 jing1 shi4")
+	t.Insert("增城", "zeng1 cheng2")
+	t.Insert("便宜货", "pian2 yi2 huo4")
+	t.Insert("差不多了", "cha4 bu5 duo1 le5")
+	t.Insert("中华人民共和国", "zhong1 hua2 ren2 min2 gong4 he2 guo2")
+	t.Insert("你好世界", "ni3 hao3 shi4 jie4")
+	t.Insert("机器学习", "ji1 qi4 xue2 xi2")
+	t
+}

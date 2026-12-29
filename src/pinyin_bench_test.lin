@@ -1,0 +1,27 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchPinyinConvertPhrase(b: ^testing.Bench) {
+	let trie = DefaultPhraseTrie()
+	let sample = "重庆银行提供方便的音乐快乐成长服务和调查调解处理方案"
+	b.Iter { =>
+		let res = ConvertWithTrie(trie, sample, .ToneMarks, false)
+		b.Keep(res.Len())
+	}
+}
+
+@Bench
+fun BenchPinyinMatcherAcronym(b: ^testing.Bench) {
+	var m = PinyinMatcher.New()
+	m.Add(1, "重庆银行")
+	m.Add(2, "厦门大厦")
+	m.Add(3, "快乐音乐")
+	m.Add(4, "成长长度")
+	m.Add(5, "朝阳朝向")
+	m.Add(6, "便宜方便")
+	m.Add(7, "调解调查")
+	m.Add(8, "处理到处")
+	b.Iter { => b.Keep(m.Search("cqyh", 3).Len()) }
+}

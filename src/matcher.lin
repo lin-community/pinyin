@@ -1,0 +1,135 @@
+//! Fast Pinyin full-syllable, prefix, and acronym search index (`PinyinMatcher`).
+
+/// Indexed search candidate with precomputed lowercase Hanzi, full plain pinyin, and acronym.
+pub struct MatcherEntry {
+	pub id: I64
+	pub text: String
+	pub fullPinyin: String
+	pub acronym: String
+}
+
+/// Search match result with deterministic relevance score (`100` exact, `90` acronym, `70` prefix, `50` substring).
+pub struct MatcherHit {
+	pub id: I64
+	pub text: String
+	pub score: I64
+}
+
+fun ToAsciiLowerCompact(s: String) -> String {
+	let bs = s.Bytes()
+	let sb = StringBuilder.WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let c = bs[i]
+		if c >= b'A' && c <= b'Z' {
+			sb.AppendByte(c + 32u8)
+		} else if c != b' ' && c != b'\t' && c != b'-' && c != b'_' {
+			sb.AppendByte(c)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Lightweight in-memory Pinyin search index supporting Hanzi substring, acronym (`"cqyh"`),
+/// and full-pinyin prefix/substring matching (`"chongq"`).
+pub struct PinyinMatcher {
+	trie: PhraseTrie
+	entries: List[MatcherEntry]
+}
+
+def PinyinMatcher {
+	/// Creates an empty `PinyinMatcher` loaded with the default polyphone phrase Trie.
+	pub fun New() -> PinyinMatcher {
+		PinyinMatcher{ trie: DefaultPhraseTrie(); entries: [] }
+	}
+
+	/// Returns the number of indexed items.
+	pub fun Len(self) -> I64 {
+		self.entries.Len()
+	}
+
+	/// Indexes `text` under caller-supplied `id`.
+	pub fun Add(var self, id: I64, text: String) {
+		let plainItems = ConvertWithTrie(self.trie, text, .Plain, true)
+		let firstItems = ConvertWithTrie(self.trie, text, .FirstLetter, true)
+		let fullSb = StringBuilder.New()
+		var i: I64 = 0
+		for i < plainItems.Len() {
+			fullSb.Append(ToAsciiLowerCompact(plainItems[i]))
+			i += 1
+		}
+		let acroSb = StringBuilder.New()
+		i = 0
+		for i < firstItems.Len() {
+			let s = ToAsciiLowerCompact(firstItems[i])
+			if s.Len() > 0 {
+				acroSb.Append(s)
+			}
+			i += 1
+		}
+		self.entries.Push(MatcherEntry{
+			id: id
+			text: text
+			fullPinyin: fullSb.Build()
+			acronym: acroSb.Build()
+		})
+	}
+
+	/// Searches indexed entries matching `query` (returns up to `limit` hits sorted by descending score).
+	pub fun Search(self, query: String, limit: I64) -> List[MatcherHit] {
+		let q = ToAsciiLowerCompact(query)
+		if q.Len() == 0 || limit <= 0 {
+			return []
+		}
+		let hits: List[MatcherHit] = []
+		var i: I64 = 0
+		for i < self.entries.Len() {
+			let e = self.entries[i]
+			var score: I64 = 0
+			if e.text == query {
+				score = 100
+			} else if e.acronym == q {
+				score = 95
+			} else if e.acronym.StartsWith(q) {
+				score = 90
+			} else if e.fullPinyin == q {
+				score = 85
+			} else if e.fullPinyin.StartsWith(q) {
+				score = 75
+			} else if e.text.Contains(query) {
+				score = 70
+			} else if e.fullPinyin.Contains(q) || e.acronym.Contains(q) {
+				score = 50
+			}
+			if score > 0 {
+				hits.Push(MatcherHit{ id: e.id; text: e.text; score: score })
+			}
+			i += 1
+		}
+		// Stable insertion sort descending by score.
+		var a: I64 = 1
+		for a < hits.Len() {
+			let cur = hits[a]
+			var j = a - 1
+			for j >= 0 && hits[j].score < cur.score {
+				hits[j + 1] = hits[j]
+				j -= 1
+			}
+			hits[j + 1] = cur
+			a += 1
+		}
+		let cap = if limit < hits.Len() {
+			limit
+		} else {
+			hits.Len()
+		}
+		let out = List[MatcherHit].WithCapacity(cap)
+		var oi: I64 = 0
+		for oi < cap {
+			out.Push(hits[oi])
+			oi += 1
+		}
+		out
+	}
+}
