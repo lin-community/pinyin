@@ -7,9 +7,105 @@ pub struct PhraseMatch {
 }
 
 struct TrieNode {
-	children: Map[I64, I32]
+	keys: Array[U8, 4]
+	vals: Array[I32, 4]
+	inlineLen: I32
+	dense: ?List[I32]
 	reading: String
+	sylIds: Array[I16, 4]
+	sylCount: I8
 	hasReading: Bool
+}
+
+fun NewTrieNode() -> TrieNode {
+	TrieNode{
+		keys: Array.Zero()
+		vals: Array.Zero()
+		inlineLen: 0
+		dense: .None
+		reading: ""
+		sylIds: Array.Zero()
+		sylCount: 0i8
+		hasReading: false
+	}
+}
+
+fun TrieNodeGet(node: TrieNode, b: U8) -> I32 {
+	let ilen = node.inlineLen
+	if ilen < 0 {
+		if let .Some(d) = node.dense {
+			return d[b as I64]
+		}
+		return -1
+	}
+	let n = ilen as I64
+	var i: I64 = 0
+	for i < n {
+		if node.keys[i] == b {
+			return node.vals[i]
+		}
+		i += 1
+	}
+	-1
+}
+
+fun TrieNodeSet(var node: TrieNode, b: U8, childIdx: I32) {
+	let ilen = node.inlineLen
+	if ilen < 0 {
+		if let .Some(d) = node.dense {
+			d[b as I64] = childIdx
+		}
+		return
+	}
+	let n = ilen as I64
+	var i: I64 = 0
+	for i < n {
+		if node.keys[i] == b {
+			node.vals[i] = childIdx
+			return
+		}
+		i += 1
+	}
+	if n < 4 {
+		node.keys[n] = b
+		node.vals[n] = childIdx
+		node.inlineLen = (n + 1) as I32
+		return
+	}
+	// Promote high-fanout node (> 4 children) to O(1) 256-entry dense transition table.
+	let d = List[I32].WithCapacity(256)
+	var k: I64 = 0
+	for k < 256 {
+		d.Push(-1)
+		k += 1
+	}
+	k = 0
+	for k < n {
+		d[node.keys[k] as I64] = node.vals[k]
+		k += 1
+	}
+	d[b as I64] = childIdx
+	node.dense = .Some(d)
+	node.inlineLen = -1
+}
+
+fun NewDenseTable() -> List[I32] {
+	let d = List[I32].WithCapacity(256)
+	var k: I64 = 0
+	for k < 256 {
+		d.Push(-1)
+		k += 1
+	}
+	d
+}
+
+fun PhraseTrieWithCapacity(cap: I64) -> PhraseTrie {
+	let nodes = List[TrieNode].WithCapacity(cap)
+	var root = NewTrieNode()
+	root.dense = .Some(NewDenseTable())
+	root.inlineLen = -1
+	nodes.Push(root)
+	PhraseTrie{ nodes: nodes; phraseCount: 0 }
 }
 
 /// Byte-level Trie supporting deterministic longest-match phrase disambiguation.
@@ -21,8 +117,7 @@ pub struct PhraseTrie {
 def PhraseTrie {
 	/// Creates an empty `PhraseTrie`.
 	pub fun New() -> PhraseTrie {
-		let root = TrieNode{ children: [:]; reading: ""; hasReading: false }
-		PhraseTrie{ nodes: [root]; phraseCount: 0 }
+		PhraseTrieWithCapacity(64)
 	}
 
 	/// Returns the number of registered phrase overrides.
@@ -33,62 +128,126 @@ def PhraseTrie {
 	/// Inserts or overrides a phrase reading (numbered ASCII syllables separated by single spaces).
 	pub fun Insert(var self, phrase: String, numberedReading: String) {
 		let bs = phrase.Bytes()
-		if bs.Len() == 0 || numberedReading.Len() == 0 {
+		let blen = bs.Len()
+		if blen == 0 || numberedReading.Len() == 0 {
 			return
 		}
 		var cur: I64 = 0
 		var i: I64 = 0
-		for i < bs.Len() {
-			let key = bs[i] as I64
-			match self.nodes[cur].children.Get(key) {
-				.Some(nextIdx) => {
-					cur = nextIdx as I64
-				}
-				.None => {
-					let newIdx = self.nodes.Len() as I32
-					self.nodes.Push(TrieNode{ children: [:]; reading: ""; hasReading: false })
-					self.nodes[cur].children.Set(key, newIdx)
-					cur = newIdx as I64
-				}
+		for i < blen {
+			let key = bs[i]
+			let nextIdx = TrieNodeGet(self.nodes[cur], key)
+			if nextIdx >= 0 {
+				cur = nextIdx as I64
+			} else {
+				let newIdx = self.nodes.Len() as I32
+				self.nodes.Push(NewTrieNode())
+				var curNode = self.nodes[cur]
+				TrieNodeSet(var curNode, key, newIdx)
+				self.nodes[cur] = curNode
+				cur = newIdx as I64
 			}
 			i += 1
 		}
-		if !self.nodes[cur].hasReading {
+		var leaf = self.nodes[cur]
+		if !leaf.hasReading {
 			self.phraseCount += 1
 		}
-		self.nodes[cur].reading = numberedReading
-		self.nodes[cur].hasReading = true
+		leaf.reading = numberedReading
+		leaf.hasReading = true
+		// Pre-resolve up to 4 standard Mandarin syllables to static .rodata IDs for O(1) lookup.
+		let rbs = numberedReading.Bytes()
+		let rn = rbs.Len()
+		var s: I64 = 0
+		var ri: I64 = 0
+		var count: I64 = 0
+		var allStatic = true
+		for ri <= rn {
+			if ri == rn || rbs[ri] == b' ' {
+				if ri > s {
+					if count >= 4 {
+						allStatic = false
+						break
+					}
+					let sid = LookupSylIdByBytes(rbs[s..ri])
+					if sid < 0 {
+						allStatic = false
+						break
+					}
+					leaf.sylIds[count] = sid as I16
+					count += 1
+				}
+				s = ri + 1
+			}
+			ri += 1
+		}
+		leaf.sylCount = if allStatic && count > 0 {
+			count as I8
+		} else {
+			0i8
+		}
+		self.nodes[cur] = leaf
+	}
+
+	/// Internal zero-allocation longest-match returning packed `(bestEnd << 24) | bestNodeIdx`, or `-1` on miss.
+	fun MatchLongestPacked(self, raw: Slice[U8], start: I64) -> I64 {
+		let n = raw.Len()
+		if start < 0 || start >= n {
+			return -1
+		}
+		let nodesSl = self.nodes.AsSlice()
+		if nodesSl.Len() == 0 {
+			return -1
+		}
+		var cur: I64 = 0
+		var bestEnd: I64 = -1
+		var bestNode: I64 = -1
+		var i = start
+		for i < n {
+			let b = raw[i]
+			var nextIdx: I32 = -1
+			let ilen = nodesSl[cur].inlineLen
+			if ilen < 0 {
+				if let .Some(d) = nodesSl[cur].dense {
+					nextIdx = d[b as I64]
+				}
+			} else {
+				let m = ilen as I64
+				var k: I64 = 0
+				for k < m {
+					if nodesSl[cur].keys[k] == b {
+						nextIdx = nodesSl[cur].vals[k]
+						break
+					}
+					k += 1
+				}
+			}
+			if nextIdx < 0 {
+				break
+			}
+			cur = nextIdx as I64
+			i += 1
+			if nodesSl[cur].hasReading {
+				bestEnd = i
+				bestNode = cur
+			}
+		}
+		if bestEnd > start {
+			(bestEnd << 24) | bestNode
+		} else {
+			-1
+		}
 	}
 
 	/// Finds the longest registered phrase starting at byte offset `start` in `raw`.
 	pub fun MatchLongest(self, raw: Slice[U8], start: I64) -> ?PhraseMatch {
-		let n = raw.Len()
-		if start < 0 || start >= n {
+		let packed = self.MatchLongestPacked(raw, start)
+		if packed < 0 {
 			return .None
 		}
-		var cur: I64 = 0
-		var bestEnd: I64 = -1
-		var bestReading = ""
-		var i = start
-		for i < n {
-			let key = raw[i] as I64
-			match self.nodes[cur].children.Get(key) {
-				.Some(nextIdx) => {
-					cur = nextIdx as I64
-					i += 1
-					if self.nodes[cur].hasReading {
-						bestEnd = i
-						bestReading = self.nodes[cur].reading
-					}
-				}
-				.None => break
-			}
-		}
-		if bestEnd > start {
-			.Some(PhraseMatch{ endByte: bestEnd; reading: bestReading })
-		} else {
-			.None
-		}
+		let bestEnd = packed >> 24
+		let bestNode = packed & 0xFFFFFF
+		.Some(PhraseMatch{ endByte: bestEnd; reading: self.nodes[bestNode].reading })
 	}
 }
 
@@ -97,7 +256,7 @@ pub const POLYPHONE_PHRASE_COUNT: I64 = 224
 
 /// Builds a fresh `PhraseTrie` populated with 224 curated Mandarin polyphone phrases.
 pub fun DefaultPhraseTrie() -> PhraseTrie {
-	var t = PhraseTrie.New()
+	var t = PhraseTrieWithCapacity(1024)
 	// 重 (chong2 / zhong4)
 	t.Insert("重庆", "chong2 qing4")
 	t.Insert("重复", "chong2 fu4")

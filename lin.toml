@@ -1,6 +1,6 @@
 [package]
 name = "pinyin"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Zero-dependency pure-Lin Hanzi-to-Pinyin engine with 3,774 GB2312/CJK readings, 220+ polyphone phrase Trie disambiguation, 5 output styles, and PinyinMatcher prefix/acronym search."

@@ -4,7 +4,7 @@ import std.testing
 
 @Test
 fun TestTableSizeAndBasicStyles(t: ^testing.Test) {
-	t.Equal(VERSION, "0.1.1")
+	t.Equal(VERSION, "0.1.2")
 	t.Assert(HANZI_TABLE_COUNT >= 3755, "table must contain 3,755+ GB2312/CJK Hanzi")
 	t.Assert(DefaultPhraseTrie().Len() >= 200, "polyphone phrase Trie must contain 200+ phrases")
 
@@ -413,4 +413,101 @@ fun TestConcurrentConversionAndMatcherRace(t: ^testing.Test) {
 		t.Assert(tasks[i].Join(), "concurrent pinyin worker " + i.ToString())
 		i += 1
 	}
+}
+
+@Test
+fun TestStaticSyllableBlobsAndHashTableExhaustive(t: ^testing.Test) {
+	var sid: I64 = 0
+	for sid < SYLLABLE_COUNT {
+		let off = SYL_OFFSETS[sid] as I64
+		let len = SYL_LENS[sid] as I64
+		let bs = SYL_BLOB[off..off + len]
+		let numStr = String.FromBytes(bs)
+
+		// Verify O(1) FNV hash lookup resolves every syllable to its exact ID
+		t.Equal(LookupSylIdByBytes(bs), sid)
+		t.Equal(FormatSylId(sid, .ToneNumbers), numStr)
+		t.Equal(FormatSylId(sid, .ToneMarks), NumberedBytesToToneMarks(bs))
+
+		// Verify .Plain blob matches manual tone-strip + v->u normalization
+		let last = bs[len - 1]
+		let bodyEnd = if last >= b'1' && last <= b'5' {
+			len - 1
+		} else {
+			len
+		}
+		let sb = StringBuilder.WithCapacity(bodyEnd)
+		var j: I64 = 0
+		for j < bodyEnd {
+			let b = bs[j]
+			sb.AppendByte(if b == b'v' { b'u' } else { b })
+			j += 1
+		}
+		t.Equal(FormatSylId(sid, .Plain), sb.Build())
+
+		// Verify FirstLetter and Initials agree with dynamic formatter
+		t.Equal(FormatSylId(sid, .FirstLetter), FormatSyllableBytes(bs, .FirstLetter))
+		t.Equal(FormatSylId(sid, .Initials), FormatSyllableBytes(bs, .Initials))
+		sid += 1
+	}
+	// Non-existent / oversized / synthetic inputs must miss hash lookup cleanly
+	t.Equal(LookupSylIdByBytes("".Bytes()), -1)
+	t.Equal(LookupSylIdByBytes("a".Bytes()), -1)
+	t.Equal(LookupSylIdByBytes("zzzzzz9".Bytes()), -1)
+	t.Equal(LookupSylIdByBytes("verylongsyllable1".Bytes()), -1)
+	t.Equal(NumberedToToneMarks("abcdefghijk1"), "ābcdefghijk")
+}
+
+@Test
+fun TestTrieDensePromotionAndMatcherTopKLimits(t: ^testing.Test) {
+	// Exercise > 4 distinct children under shared prefix (promotes inline node to 256-entry dense table)
+	var trie = PhraseTrie.New()
+	trie.Insert("pa", "a1")
+	trie.Insert("pb", "a2")
+	trie.Insert("pc", "a3")
+	trie.Insert("pd", "a4")
+	trie.Insert("pe", "e1")
+	trie.Insert("pf", "e2")
+	trie.Insert("pg", "o1")
+	trie.Insert("ph", "u4")
+	// Re-insert existing key after dense promotion (must update reading without incrementing Len)
+	trie.Insert("pe", "e4")
+	// 5-syllable phrase (> 4 pre-resolved sylIds slot) + custom non-table reading fallback
+	trie.Insert("p5555", "zhong1 hua2 ren2 min2 guo2")
+	trie.Insert("pcustom", "foo1 bar2")
+	t.Equal(trie.Len(), 10)
+
+	let r1 = ConvertWithTrie(trie, "pa pe ph p5555 pcustom", .ToneMarks, false)
+	t.Equal(r1.Len(), 10)
+	t.Equal(r1[0], "ā")
+	t.Equal(r1[1], "è")
+	t.Equal(r1[2], "ù")
+	t.Equal(r1[3], "zhōng")
+	t.Equal(r1[4], "huá")
+	t.Equal(r1[5], "rén")
+	t.Equal(r1[6], "mín")
+	t.Equal(r1[7], "guó")
+	t.Equal(r1[8], "foō")
+	t.Equal(r1[9], "bár")
+
+	// Verify PinyinMatcher fingerprint pruning + bounded top-limit ranking across mixed scores
+	var m = PinyinMatcher.New()
+	m.Add(1, "朝阳区政府")
+	m.Add(2, "朝阳")
+	m.Add(3, "北京朝阳")
+	m.Add(4, "朝阳公园")
+	m.Add(5, "重庆银行")
+	m.Add(6, "厦门大厦")
+
+	let top2 = m.Search("朝阳", 2)
+	t.Equal(top2.Len(), 2)
+	t.Equal(top2[0].id, 2)
+	t.Equal(top2[0].score, 100)
+	t.Equal(top2[1].score, 70)
+
+	let topAcro = m.Search("ZY", 2)
+	t.Equal(topAcro.Len(), 2)
+	t.Equal(topAcro[0].id, 2)
+	t.Equal(topAcro[0].score, 95)
+	t.Equal(topAcro[1].score, 90)
 }

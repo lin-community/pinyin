@@ -15,11 +15,117 @@ pub struct MatcherHit {
 	pub score: I64
 }
 
+struct MatcherMasks {
+	textMask: U64
+	fullMask: U64
+	acroMask: U64
+}
+
+@NoGC
+fun ByteBit(b: U8) -> U64 {
+	if b >= b'a' && b <= b'z' {
+		return 1u64 << ((b - b'a') as U64)
+	}
+	if b >= b'0' && b <= b'9' {
+		return 1u64 << ((26u8 + (b - b'0')) as U64)
+	}
+	if b < 0x80u8 {
+		return 1u64 << ((36u8 + b % 12u8) as U64)
+	}
+	1u64 << ((48u8 + (b & 15u8)) as U64)
+}
+
+@NoGC
+fun ByteFingerprint(bs: Slice[U8]) -> U64 {
+	var mask: U64 = 0u64
+	let n = bs.Len()
+	var i: I64 = 0
+	for i < n {
+		mask = mask | ByteBit(bs[i])
+		i += 1
+	}
+	mask
+}
+
+@NoGC
+fun BytesEqual(a: Slice[U8], b: Slice[U8]) -> Bool {
+	let n = a.Len()
+	if n != b.Len() {
+		return false
+	}
+	var i: I64 = 0
+	for i < n {
+		if a[i] != b[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@NoGC
+fun BytesStartsWith(hay: Slice[U8], pre: Slice[U8]) -> Bool {
+	let pn = pre.Len()
+	if hay.Len() < pn {
+		return false
+	}
+	var i: I64 = 0
+	for i < pn {
+		if hay[i] != pre[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@NoGC
+fun BytesContains(hay: Slice[U8], sub: Slice[U8]) -> Bool {
+	let sn = sub.Len()
+	let hn = hay.Len()
+	if sn == 0 {
+		return true
+	}
+	if hn < sn {
+		return false
+	}
+	let first = sub[0]
+	let limit = hn - sn
+	var i: I64 = 0
+	for i <= limit {
+		if hay[i] == first {
+			var j: I64 = 1
+			for j < sn && hay[i + j] == sub[j] {
+				j += 1
+			}
+			if j == sn {
+				return true
+			}
+		}
+		i += 1
+	}
+	false
+}
+
 fun ToAsciiLowerCompact(s: String) -> String {
 	let bs = s.Bytes()
-	let sb = StringBuilder.WithCapacity(bs.Len())
+	let n = bs.Len()
+	var clean = true
 	var i: I64 = 0
-	for i < bs.Len() {
+	for i < n {
+		let c = bs[i]
+		if (c >= b'A' && c <= b'Z') || c == b' ' || c == b'\t' || c == b'-' || c == b'_' {
+			clean = false
+			break
+		}
+		i += 1
+	}
+	if clean {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	i = 0
+	for i < n {
 		let c = bs[i]
 		if c >= b'A' && c <= b'Z' {
 			sb.AppendByte(c + 32u8)
@@ -36,12 +142,13 @@ fun ToAsciiLowerCompact(s: String) -> String {
 pub struct PinyinMatcher {
 	trie: PhraseTrie
 	entries: List[MatcherEntry]
+	masks: List[MatcherMasks] = []
 }
 
 def PinyinMatcher {
 	/// Creates an empty `PinyinMatcher` loaded with the default polyphone phrase Trie.
 	pub fun New() -> PinyinMatcher {
-		PinyinMatcher{ trie: DefaultPhraseTrie(); entries: [] }
+		PinyinMatcher{ trie: DefaultPhraseTrie(); entries: []; masks: [] }
 	}
 
 	/// Returns the number of indexed items.
@@ -68,67 +175,106 @@ def PinyinMatcher {
 			}
 			i += 1
 		}
+		let fullStr = fullSb.Build()
+		let acroStr = acroSb.Build()
 		self.entries.Push(MatcherEntry{
 			id: id
 			text: text
-			fullPinyin: fullSb.Build()
-			acronym: acroSb.Build()
+			fullPinyin: fullStr
+			acronym: acroStr
+		})
+		self.masks.Push(MatcherMasks{
+			textMask: ByteFingerprint(text.Bytes())
+			fullMask: ByteFingerprint(fullStr.Bytes())
+			acroMask: ByteFingerprint(acroStr.Bytes())
 		})
 	}
 
 	/// Searches indexed entries matching `query` (returns up to `limit` hits sorted by descending score).
 	pub fun Search(self, query: String, limit: I64) -> List[MatcherHit] {
-		let q = ToAsciiLowerCompact(query)
-		if q.Len() == 0 || limit <= 0 {
+		if limit <= 0 {
 			return []
 		}
-		let hits: List[MatcherHit] = []
+		let rawQBs = query.Bytes()
+		let rawN = rawQBs.Len()
+		if rawN == 0 {
+			return []
+		}
+		// Compute raw query byte fingerprint and detect clean compact lowercase in one pass.
+		var rawQMask: U64 = 0u64
+		var clean = true
+		var qi: I64 = 0
+		for qi < rawN {
+			let c = rawQBs[qi]
+			rawQMask = rawQMask | ByteBit(c)
+			if (c >= b'A' && c <= b'Z') || c == b' ' || c == b'\t' || c == b'-' || c == b'_' {
+				clean = false
+			}
+			qi += 1
+		}
+		var q = query
+		var qMask = rawQMask
+		if !clean {
+			q = ToAsciiLowerCompact(query)
+			if q.Len() == 0 {
+				return []
+			}
+			qMask = ByteFingerprint(q.Bytes())
+		}
+		let qBs = q.Bytes()
+		let entriesSl = self.entries.AsSlice()
+		let masksSl = self.masks.AsSlice()
+		let n = entriesSl.Len()
+		let maxOut = if limit < n { limit } else { n }
+		let out = List[MatcherHit].WithCapacity(if maxOut < 1 { 1 } else { maxOut })
 		var i: I64 = 0
-		for i < self.entries.Len() {
-			let e = self.entries[i]
+		for i < n {
+			let m = masksSl[i]
+			let textOk = (m.textMask & rawQMask) == rawQMask
+			let acroOk = (m.acroMask & qMask) == qMask
+			let fullOk = (m.fullMask & qMask) == qMask
+			if !textOk && !acroOk && !fullOk {
+				i += 1
+				continue
+			}
+			let e = entriesSl[i]
 			var score: I64 = 0
-			if e.text == query {
+			if textOk && BytesEqual(e.text.Bytes(), rawQBs) {
 				score = 100
-			} else if e.acronym == q {
+			} else if acroOk && BytesEqual(e.acronym.Bytes(), qBs) {
 				score = 95
-			} else if e.acronym.StartsWith(q) {
+			} else if acroOk && BytesStartsWith(e.acronym.Bytes(), qBs) {
 				score = 90
-			} else if e.fullPinyin == q {
+			} else if fullOk && BytesEqual(e.fullPinyin.Bytes(), qBs) {
 				score = 85
-			} else if e.fullPinyin.StartsWith(q) {
+			} else if fullOk && BytesStartsWith(e.fullPinyin.Bytes(), qBs) {
 				score = 75
-			} else if e.text.Contains(query) {
+			} else if textOk && BytesContains(e.text.Bytes(), rawQBs) {
 				score = 70
-			} else if e.fullPinyin.Contains(q) || e.acronym.Contains(q) {
+			} else if (fullOk && BytesContains(e.fullPinyin.Bytes(), qBs)) ||
+					(acroOk && BytesContains(e.acronym.Bytes(), qBs)) {
 				score = 50
 			}
 			if score > 0 {
-				hits.Push(MatcherHit{ id: e.id; text: e.text; score: score })
+				let curLen = out.Len()
+				if curLen < maxOut {
+					out.Push(MatcherHit{ id: e.id; text: e.text; score: score })
+					var j = curLen - 1
+					for j >= 0 && out[j].score < score {
+						out[j + 1] = out[j]
+						j -= 1
+					}
+					out[j + 1] = MatcherHit{ id: e.id; text: e.text; score: score }
+				} else if score > out[maxOut - 1].score {
+					var j = maxOut - 2
+					for j >= 0 && out[j].score < score {
+						out[j + 1] = out[j]
+						j -= 1
+					}
+					out[j + 1] = MatcherHit{ id: e.id; text: e.text; score: score }
+				}
 			}
 			i += 1
-		}
-		// Stable insertion sort descending by score.
-		var a: I64 = 1
-		for a < hits.Len() {
-			let cur = hits[a]
-			var j = a - 1
-			for j >= 0 && hits[j].score < cur.score {
-				hits[j + 1] = hits[j]
-				j -= 1
-			}
-			hits[j + 1] = cur
-			a += 1
-		}
-		let cap = if limit < hits.Len() {
-			limit
-		} else {
-			hits.Len()
-		}
-		let out = List[MatcherHit].WithCapacity(cap)
-		var oi: I64 = 0
-		for oi < cap {
-			out.Push(hits[oi])
-			oi += 1
 		}
 		out
 	}

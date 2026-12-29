@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-零依赖纯 Lin 汉字转拼音引擎（`v0.1.1`，`Lin >= 0.22.0-rc.1`）：内置 **3,774** 个 GB2312 一级与常用汉字读音表（压缩为 `.rodata` 中 `4,734 B` ASCII 音节块，`O(log n)` 二分查找）、**224** 个多音字词组 Trie 最长匹配消歧、5 种输出风格以及 `PinyinMatcher` 拼音前缀/首字母搜索。
+零依赖纯 Lin 汉字转拼音引擎（`v0.1.2`，`Lin >= 0.22.0-rc.1`）：内置 **3,774** 个 GB2312 一级与常用汉字读音表（`.rodata` 静态零拷贝 `ToneNumbers` / `ToneMarks` / `Plain` 音节块 + `O(1)` FNV-1a 音节查表）、**224** 个多音字词组紧凑 Trie 最长匹配消歧、5 种输出风格以及 `PinyinMatcher` 拼音前缀/首字母搜索。
 
 ## 核心特性
 
@@ -51,12 +51,12 @@ let hits = matcher.Search("cqyh", 5)
 
 ## 基准测试
 
-在 `Lin 0.22.0-dev` 快照（native，commit `7543333`）上实测：
+在 Apple Silicon（`aarch64-macos`，`Lin 0.22.0-rc.1`，`lin bench . --opt speed --samples 5 --time 200ms`，`0 unsafe`，`pure: true`）上实测：
 
-| 基准项 | 耗时 | 内存 / 分配次数 |
-| --- | --- | --- |
-| `BenchPinyinConvertPhrase` | `16.5 us` | `4.1 KB`，`103 allocs` |
-| `BenchPinyinMatcherAcronym` | `955.4 ns` | `289 B`，`5 allocs` |
+| 基准项 | `v0.1.1` | `v0.1.2` | 加速比 | 内存 / 分配次数 |
+| --- | --- | --- | --- | --- |
+| `BenchPinyinConvertPhrase` | `15.8 us`（`4.1 KB`，`104 allocs`） | **`1.9 us`** | **8.32×** | **`497 B`，`2 allocs`**（分配减少 `52×`） |
+| `BenchPinyinMatcherAcronym` | `895.5 ns`（`288 B`，`5 allocs`） | **`330.4 ns`** | **2.71×** | **`144 B`，`2 allocs`**（分配减少 `2.5×`） |
 
 ## 跨目标支持与说明
 
