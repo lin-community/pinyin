@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.2`, `Lin >= 0.22.0-rc.1`) with **3,774** GB2312 Level-1 + common Hanzi Mandarin readings packed in `.rodata` (static zero-copy `ToneNumbers` / `ToneMarks` / `Plain` syllable blobs + `O(1)` FNV-1a `.rodata` lookup table), **224** curated polyphone phrases with longest-match compact Trie disambiguation, 5 output styles, and `PinyinMatcher` prefix/acronym search.
+Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.4`, `Lin >= 0.22.0`) with **3,774** GB2312 Level-1 + common Hanzi Mandarin readings packed in `.rodata` (static zero-copy `ToneNumbers` / `ToneMarks` / `Plain` syllable blobs + `O(1)` FNV-1a `.rodata` lookup table), **224** curated polyphone phrases with longest-match compact Trie disambiguation, 5 output styles, and `PinyinMatcher` prefix/acronym search.
 
 ## Features
 
@@ -51,12 +51,12 @@ let hits = matcher.Search("cqyh", 5)
 
 ## Benchmarks
 
-Verified on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench . --opt speed --samples 5 --time 200ms`, `0 unsafe`, `pure: true`):
+Verified on Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `lin bench --opt speed --time 100ms --samples 3 .`, `0 unsafe`, `pure: true`):
 
-| Benchmark | `v0.1.1` | `v0.1.2` | Speedup | Memory / Allocs |
+| Benchmark | `v0.1.1` | `v0.1.4` | Speedup | Memory / Allocs |
 | --- | --- | --- | --- | --- |
-| `BenchPinyinConvertPhrase` | `15.8 us` (`4.1 KB`, `104 allocs`) | **`1.9 us`** | **8.32×** | **`497 B`, `2 allocs`** (`52×` fewer allocs) |
-| `BenchPinyinMatcherAcronym` | `895.5 ns` (`288 B`, `5 allocs`) | **`330.4 ns`** | **2.71×** | **`144 B`, `2 allocs`** (`2.5×` fewer allocs) |
+| `BenchPinyinConvertPhrase` | `15.8 us` (`4.1 KB`, `104 allocs`) | **`1.8 us`** | **8.78×** | **`495 B`, `2 allocs`** (`52×` fewer allocs) |
+| `BenchPinyinMatcherAcronym` | `895.5 ns` (`288 B`, `5 allocs`) | **`304.0 ns`** | **2.95×** | **`144 B`, `2 allocs`** (`2.5×` fewer allocs) |
 
 ## Cross-Target Support & Scope
 
@@ -72,6 +72,8 @@ lin check --target x86_64-linux --deny-warnings .
 lin check --target wasm32-wasi --deny-warnings .
 lin check --target js-none --deny-warnings .
 lin test --no-cache .
+lin test --no-cache --opt speed .
+lin test --no-cache --race .
 ```
 
 ## License

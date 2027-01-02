@@ -7,7 +7,7 @@
 //! - `PinyinMatcher` prefix / acronym / full-pinyin fuzzy search index
 
 /// Package version synchronized with `lin.toml`.
-pub const VERSION: String = "0.1.2"
+pub const VERSION: String = "0.1.4"
 
 /// Output format styles for converted Hanzi syllables.
 pub enum PinyinStyle {
@@ -66,481 +66,48 @@ pub fun DecodeUtf8Codepoint(raw: Slice[U8], pos: I64) -> DecodedUtf8 {
 	DecodedUtf8{ cp: 0xFFFDu32; nextPos: pos + 1 }
 }
 
-/// Internal `.rodata` syllable lookup returning syllable ID or `-1` (`O(log n)`, zero allocation).
 @NoGC
-fun LookupSylIdByCodepoint(cp: U32) -> I64 {
-	var lo: I64 = 0
-	var hi: I64 = HANZI_TABLE_COUNT - 1
-	for lo <= hi {
-		let mid = lo + ((hi - lo) >> 1)
-		let cur = HANZI_CPS[mid]
-		if cur == cp {
-			return HANZI_SYL_IDS[mid] as I64
-		}
-		if cur < cp {
-			lo = mid + 1
-		} else {
-			hi = mid - 1
-		}
-	}
-	-1
+fun IsAsciiAlnum(c: U8) -> Bool {
+	(c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
 }
 
-/// Internal O(1) `.rodata` hash lookup from numbered ASCII syllable bytes to syllable ID (`0..SYLLABLE_COUNT-1`), or `-1`.
-@NoGC
-fun LookupSylIdByBytes(bs: Slice[U8]) -> I64 {
-	let n = bs.Len()
-	if n < 2 || n > 8 {
-		return -1
-	}
-	var h: U32 = 2166136261u32
-	var i: I64 = 0
-	for i < n {
-		h = (h ^ (bs[i] as U32)) * 16777619u32
-		i += 1
-	}
-	var slot = (h as I64) & SYL_HASH_MASK
-	var probes: I64 = 0
-	for probes < 24 {
-		let sid = SYL_HASH_IDS[slot] as I64
-		if sid < 0 {
-			return -1
-		}
-		if SYL_LENS[sid] as I64 == n {
-			let off = SYL_OFFSETS[sid] as I64
-			var eq = true
-			var k: I64 = 0
-			for k < n {
-				if SYL_BLOB[off + k] != bs[k] {
-					eq = false
-					break
-				}
-				k += 1
+/// Appends formatted syllables from a space-delimited fallback phrase reading string.
+fun AppendPhraseReading(reading: String, style: PinyinStyle, out: List[String]) {
+	let rbs = reading.Bytes()
+	let rn = rbs.Len()
+	var s: I64 = 0
+	var ri: I64 = 0
+	for ri <= rn {
+		if ri == rn || rbs[ri] == b' ' {
+			if ri > s {
+				out.Push(FormatSyllableBytes(rbs[s..ri], style))
 			}
-			if eq {
-				return sid
-			}
+			s = ri + 1
 		}
-		slot = slot + 1 & SYL_HASH_MASK
-		probes += 1
-	}
-	-1
-}
-
-/// Zero-allocation `.rodata` formatter for a validated syllable ID (`0..SYLLABLE_COUNT-1`).
-@NoGC
-fun FormatSylId(sid: I64, style: PinyinStyle) -> String {
-	match style {
-		.ToneMarks => {
-			let off = SYL_TONE_OFFSETS[sid] as I64
-			SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
-		}
-		.ToneNumbers => {
-			let off = SYL_OFFSETS[sid] as I64
-			SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64)
-		}
-		.Plain => {
-			let off = SYL_PLAIN_OFFSETS[sid] as I64
-			SYL_PLAIN_BLOB.Slice(off, off + SYL_PLAIN_LENS[sid] as I64)
-		}
-		.FirstLetter => {
-			let idx = (SYL_BLOB[SYL_OFFSETS[sid] as I64] - b'a') as I64
-			LOWER_ALPHA.Slice(idx, idx + 1)
-		}
-		.Initials => {
-			let off = SYL_OFFSETS[sid] as I64
-			let b0 = SYL_BLOB[off]
-			if b0 == b'a' || b0 == b'e' || b0 == b'o' {
-				return ""
-			}
-			let len = SYL_LENS[sid] as I64
-			if len >= 3 && SYL_BLOB[off + 1] == b'h' {
-				if b0 == b'z' {
-					return "zh"
-				}
-				if b0 == b'c' {
-					return "ch"
-				}
-				if b0 == b's' {
-					return "sh"
-				}
-			}
-			let idx = (b0 - b'a') as I64
-			LOWER_ALPHA.Slice(idx, idx + 1)
-		}
+		ri += 1
 	}
 }
 
-/// Binary searches the compact `.rodata` table for `cp`'s numbered ASCII reading (e.g. `"zhong1"`).
-pub fun LookupNumberedByCodepoint(cp: U32) -> ?String {
-	let sid = LookupSylIdByCodepoint(cp)
-	if sid < 0 {
-		return .None
+/// Groups an ASCII alphanumeric token or preserves a single non-whitespace non-Hanzi scalar,
+/// returning the next byte offset.
+fun AppendNonHanziToken(text: String, raw: Slice[U8], pos: I64, nextPos: I64, cp: U32, out: List[String]) -> I64 {
+	let n = raw.Len()
+	if cp < 0x80u32 && IsAsciiAlnum(raw[pos]) {
+		var end = pos + 1
+		for end < n && IsAsciiAlnum(raw[end]) {
+			end += 1
+		}
+		out.Push(text.Slice(pos, end))
+		return end
 	}
-	let off = SYL_OFFSETS[sid] as I64
-	.Some(SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64))
-}
-
-@NoGC
-fun ToneMarkVowelStatic(vowel: U8, tone: I64) -> String {
-	if vowel == b'a' {
-		if tone == 1 {
-			return "ā"
-		}
-		if tone == 2 {
-			return "á"
-		}
-		if tone == 3 {
-			return "ǎ"
-		}
-		if tone == 4 {
-			return "à"
-		}
-		return "a"
-	}
-	if vowel == b'o' {
-		if tone == 1 {
-			return "ō"
-		}
-		if tone == 2 {
-			return "ó"
-		}
-		if tone == 3 {
-			return "ǒ"
-		}
-		if tone == 4 {
-			return "ò"
-		}
-		return "o"
-	}
-	if vowel == b'e' {
-		if tone == 1 {
-			return "ē"
-		}
-		if tone == 2 {
-			return "é"
-		}
-		if tone == 3 {
-			return "ě"
-		}
-		if tone == 4 {
-			return "è"
-		}
-		return "e"
-	}
-	if vowel == b'i' {
-		if tone == 1 {
-			return "ī"
-		}
-		if tone == 2 {
-			return "í"
-		}
-		if tone == 3 {
-			return "ǐ"
-		}
-		if tone == 4 {
-			return "ì"
-		}
-		return "i"
-	}
-	if vowel == b'u' {
-		if tone == 1 {
-			return "ū"
-		}
-		if tone == 2 {
-			return "ú"
-		}
-		if tone == 3 {
-			return "ǔ"
-		}
-		if tone == 4 {
-			return "ù"
-		}
-		return "u"
-	}
-	if vowel == b'v' {
-		if tone == 1 {
-			return "ǖ"
-		}
-		if tone == 2 {
-			return "ǘ"
-		}
-		if tone == 3 {
-			return "ǚ"
-		}
-		if tone == 4 {
-			return "ǜ"
-		}
-		return "ü"
-	}
-	""
-}
-
-fun ToneMarkVowel(vowel: U8, tone: I64) -> String {
-	let s = ToneMarkVowelStatic(vowel, tone)
-	if s.Len() > 0 {
-		return s
-	}
-	String.FromBytes([vowel])
-}
-
-const LOWER_ALPHA: String = "abcdefghijklmnopqrstuvwxyz"
-
-@NoGC
-fun AppendToneMarkBytes(vowel: U8, tone: I64, var buf: Array[U8, 24], pos: I64) -> I64 {
-	let s = ToneMarkVowelStatic(vowel, tone)
-	if s.Len() == 0 {
-		buf[pos] = vowel
-		return pos + 1
-	}
-	let bs = s.Bytes()
-	var i: I64 = 0
-	for i < bs.Len() {
-		buf[pos + i] = bs[i]
-		i += 1
-	}
-	pos + bs.Len()
-}
-
-/// Zero-StringBuilder tone-mark formatter operating directly on a numbered ASCII syllable slice.
-fun NumberedBytesToToneMarks(bs: Slice[U8]) -> String {
-	let n = bs.Len()
-	if n == 0 {
-		return ""
-	}
-	let last = bs[n - 1]
-	var tone: I64 = 5
-	var bodyEnd = n
-	if last >= b'1' && last <= b'5' {
-		tone = (last - b'0') as I64
-		bodyEnd = n - 1
-	}
-	if bodyEnd <= 0 {
-		return ""
-	}
-	// Find which vowel index receives the tone mark (standard rules: a/e, ou->o, else last vowel).
-	var targetIdx: I64 = -1
-	var i: I64 = 0
-	for i < bodyEnd {
-		let b = bs[i]
-		if b == b'a' || b == b'e' {
-			targetIdx = i
-			break
-		}
-		i += 1
-	}
-	if targetIdx < 0 {
-		i = 0
-		for i + 1 < bodyEnd {
-			if bs[i] == b'o' && bs[i + 1] == b'u' {
-				targetIdx = i
-				break
-			}
-			i += 1
+	if nextPos > pos {
+		let b0 = raw[pos]
+		let isAsciiSpace = nextPos == pos + 1 && (b0 == b' ' || b0 == b'\t' || b0 == b'\n' || b0 == b'\r')
+		if !isAsciiSpace {
+			out.Push(text.Slice(pos, nextPos))
 		}
 	}
-	if targetIdx < 0 {
-		i = bodyEnd - 1
-		for i >= 0 {
-			let b = bs[i]
-			if b == b'i' || b == b'o' || b == b'u' || b == b'v' {
-				targetIdx = i
-				break
-			}
-			i -= 1
-		}
-	}
-	if bodyEnd <= 10 {
-		var buf: Array[U8, 24] = Array.Zero()
-		var p: I64 = 0
-		i = 0
-		for i < bodyEnd {
-			let b = bs[i]
-			if i == targetIdx && tone >= 1 && tone <= 4 {
-				p = AppendToneMarkBytes(b, tone, var buf, p)
-			} else if b == b'v' {
-				buf[p] = 0xC3u8
-				buf[p + 1] = 0xBCu8
-				p += 2
-			} else {
-				buf[p] = b
-				p += 1
-			}
-			i += 1
-		}
-		return String.FromBytes(buf.AsSlice()[0..p])
-	}
-	let sb = StringBuilder.WithCapacity(bodyEnd + 4)
-	i = 0
-	for i < bodyEnd {
-		let b = bs[i]
-		if i == targetIdx && tone >= 1 && tone <= 4 {
-			sb.Append(ToneMarkVowel(b, tone))
-		} else if b == b'v' {
-			sb.Append("ü")
-		} else {
-			sb.AppendByte(b)
-		}
-		i += 1
-	}
-	sb.Build()
-}
-
-/// Formats a numbered ASCII syllable slice directly into the requested `PinyinStyle` without
-/// intermediate `StringBuilder` allocations. Standard Mandarin syllables return static `.rodata`
-/// strings with zero heap allocation.
-fun FormatSyllableBytes(bs: Slice[U8], style: PinyinStyle) -> String {
-	let n = bs.Len()
-	if n == 0 {
-		return ""
-	}
-	match style {
-		.ToneNumbers => {
-			let sid = LookupSylIdByBytes(bs)
-			if sid >= 0 {
-				let off = SYL_OFFSETS[sid] as I64
-				return SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64)
-			}
-			String.FromBytes(bs)
-		}
-		.ToneMarks => {
-			let sid = LookupSylIdByBytes(bs)
-			if sid >= 0 {
-				let off = SYL_TONE_OFFSETS[sid] as I64
-				return SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
-			}
-			NumberedBytesToToneMarks(bs)
-		}
-		.Plain => {
-			let sid = LookupSylIdByBytes(bs)
-			if sid >= 0 {
-				let off = SYL_PLAIN_OFFSETS[sid] as I64
-				return SYL_PLAIN_BLOB.Slice(off, off + SYL_PLAIN_LENS[sid] as I64)
-			}
-			let last = bs[n - 1]
-			let bodyEnd = if last >= b'1' && last <= b'5' {
-				n - 1
-			} else {
-				n
-			}
-			if bodyEnd <= 0 {
-				return ""
-			}
-			var hasV = false
-			var i: I64 = 0
-			for i < bodyEnd {
-				if bs[i] == b'v' {
-					hasV = true
-					break
-				}
-				i += 1
-			}
-			if !hasV {
-				return String.FromBytes(bs[0..bodyEnd])
-			}
-			if bodyEnd <= 24 {
-				var buf: Array[U8, 24] = Array.Zero()
-				i = 0
-				for i < bodyEnd {
-					let b = bs[i]
-					buf[i] = if b == b'v' { b'u' } else { b }
-					i += 1
-				}
-				return String.FromBytes(buf.AsSlice()[0..bodyEnd])
-			}
-			let sb = StringBuilder.WithCapacity(bodyEnd)
-			i = 0
-			for i < bodyEnd {
-				let b = bs[i]
-				sb.AppendByte(if b == b'v' { b'u' } else { b })
-				i += 1
-			}
-			sb.Build()
-		}
-		.FirstLetter => {
-			let b = bs[0]
-			if b >= b'a' && b <= b'z' {
-				let idx = (b - b'a') as I64
-				LOWER_ALPHA.Slice(idx, idx + 1)
-			} else {
-				String.FromBytes([b])
-			}
-		}
-		.Initials => {
-			let b0 = bs[0]
-			if b0 == b'a' || b0 == b'e' || b0 == b'o' {
-				return ""
-			}
-			let last = bs[n - 1]
-			let bodyEnd = if last >= b'1' && last <= b'5' {
-				n - 1
-			} else {
-				n
-			}
-			if bodyEnd >= 2 && bs[1] == b'h' {
-				if b0 == b'z' {
-					return "zh"
-				}
-				if b0 == b'c' {
-					return "ch"
-				}
-				if b0 == b's' {
-					return "sh"
-				}
-			}
-			if b0 >= b'a' && b0 <= b'z' {
-				let idx = (b0 - b'a') as I64
-				return LOWER_ALPHA.Slice(idx, idx + 1)
-			}
-			String.FromBytes([b0])
-		}
-	}
-}
-
-/// Applies standard Hanyu Pinyin tone placement rules to a numbered ASCII syllable (e.g. `"zhong1"` -> `"zhōng"`).
-pub fun NumberedToToneMarks(numbered: String) -> String {
-	let bs = numbered.Bytes()
-	let sid = LookupSylIdByBytes(bs)
-	if sid >= 0 {
-		let off = SYL_TONE_OFFSETS[sid] as I64
-		return SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
-	}
-	NumberedBytesToToneMarks(bs)
-}
-
-/// Formats a numbered ASCII syllable (e.g. `"zhong1"`, `"nv3"`) into the requested `PinyinStyle`.
-pub fun FormatSyllable(numbered: String, style: PinyinStyle) -> String {
-	match style {
-		.ToneNumbers => numbered
-		_ => FormatSyllableBytes(numbered.Bytes(), style)
-	}
-}
-
-/// Splits a space-delimited numbered reading string (e.g. `"chong2 qing4"`) into syllables.
-pub fun SplitNumberedReadings(raw: String) -> List[String] {
-	let out: List[String] = []
-	let bs = raw.Bytes()
-	var start: I64 = 0
-	var i: I64 = 0
-	for i <= bs.Len() {
-		if i == bs.Len() || bs[i] == b' ' {
-			if i > start {
-				out.Push(raw.Slice(start, i))
-			}
-			start = i + 1
-		}
-		i += 1
-	}
-	out
-}
-
-/// Converts a single Hanzi codepoint to its default reading in `style`.
-pub fun LookupCodepoint(cp: U32, style: PinyinStyle) -> ?String {
-	let sid = LookupSylIdByCodepoint(cp)
-	if sid < 0 {
-		return .None
-	}
-	.Some(FormatSylId(sid, style))
+	nextPos
 }
 
 /// Converts UTF-8 `text` into a list of Pinyin syllables using phrase-level Trie
@@ -567,19 +134,7 @@ pub fun ConvertWithTrie(trie: PhraseTrie, text: String, style: PinyinStyle, keep
 					k += 1
 				}
 			} else {
-				let rbs = nodesSl[nodeIdx].reading.Bytes()
-				let rn = rbs.Len()
-				var s: I64 = 0
-				var ri: I64 = 0
-				for ri <= rn {
-					if ri == rn || rbs[ri] == b' ' {
-						if ri > s {
-							out.Push(FormatSyllableBytes(rbs[s..ri], style))
-						}
-						s = ri + 1
-					}
-					ri += 1
-				}
+				AppendPhraseReading(nodesSl[nodeIdx].reading, style, out)
 			}
 			pos = endByte
 			continue
@@ -592,33 +147,9 @@ pub fun ConvertWithTrie(trie: PhraseTrie, text: String, style: PinyinStyle, keep
 		if sid >= 0 {
 			out.Push(FormatSylId(sid, style))
 			pos = nextPos
+		} else if keepNonHanzi {
+			pos = AppendNonHanziToken(text, raw, pos, nextPos, cp, out)
 		} else {
-			if keepNonHanzi {
-				if cp < 0x80u32 {
-					let b = raw[pos]
-					if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
-						let start = pos
-						var end = pos + 1
-						for end < n {
-							let c = raw[end]
-							if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') {
-								end += 1
-							} else {
-								break
-							}
-						}
-						out.Push(text.Slice(start, end))
-						pos = end
-						continue
-					}
-				}
-				if nextPos > pos {
-					let b0 = raw[pos]
-					if !(nextPos == pos + 1 && (b0 == b' ' || b0 == b'\t' || b0 == b'\n' || b0 == b'\r')) {
-						out.Push(text.Slice(pos, nextPos))
-					}
-				}
-			}
 			pos = nextPos
 		}
 	}
@@ -656,13 +187,11 @@ pub fun ToSlug(text: String) -> String {
 	let sb = StringBuilder.New()
 	var i: I64 = 0
 	for i < items.Len() {
-		let s = items[i]
-		let bs = s.Bytes()
+		let bs = items[i].Bytes()
 		var hasAlnum = false
 		var bi: I64 = 0
 		for bi < bs.Len() {
-			let c = bs[bi]
-			if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') {
+			if IsAsciiAlnum(bs[bi]) {
 				hasAlnum = true
 				break
 			}

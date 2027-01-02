@@ -1,0 +1,136 @@
+//! Static `.rodata` Hanzi codepoint binary search, FNV-1a syllable hash lookup,
+//! and zero-copy style formatting by syllable ID.
+
+const LOWER_ALPHA: String = "abcdefghijklmnopqrstuvwxyz"
+
+/// Internal `.rodata` syllable lookup returning syllable ID or `-1` (`O(log n)`, zero allocation).
+@NoGC
+fun LookupSylIdByCodepoint(cp: U32) -> I64 {
+	var lo: I64 = 0
+	var hi: I64 = HANZI_TABLE_COUNT - 1
+	for lo <= hi {
+		let mid = lo + ((hi - lo) >> 1)
+		let cur = HANZI_CPS[mid]
+		if cur == cp {
+			return HANZI_SYL_IDS[mid] as I64
+		}
+		if cur < cp {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	-1
+}
+
+/// Compares `bs` against the packed byte slice in `SYL_BLOB` starting at `off`.
+@NoGC
+fun SylBytesEqual(off: I64, bs: Slice[U8]) -> Bool {
+	let n = bs.Len()
+	var k: I64 = 0
+	for k < n {
+		if SYL_BLOB[off + k] != bs[k] {
+			return false
+		}
+		k += 1
+	}
+	true
+}
+
+/// Internal O(1) `.rodata` hash lookup from numbered ASCII syllable bytes to syllable ID (`0..SYLLABLE_COUNT-1`), or `-1`.
+@NoGC
+fun LookupSylIdByBytes(bs: Slice[U8]) -> I64 {
+	let n = bs.Len()
+	if n < 2 || n > 8 {
+		return -1
+	}
+	var h: U32 = 2166136261u32
+	var i: I64 = 0
+	for i < n {
+		h = (h ^ (bs[i] as U32)) * 16777619u32
+		i += 1
+	}
+	var slot = (h as I64) & SYL_HASH_MASK
+	var probes: I64 = 0
+	for probes < 24 {
+		let sid = SYL_HASH_IDS[slot] as I64
+		if sid < 0 {
+			return -1
+		}
+		if SYL_LENS[sid] as I64 == n && SylBytesEqual(SYL_OFFSETS[sid] as I64, bs) {
+			return sid
+		}
+		slot = slot + 1 & SYL_HASH_MASK
+		probes += 1
+	}
+	-1
+}
+
+/// Formats an ASCII lowercase leading byte (and optional `zh`/`ch`/`sh` digraph flag) as an initial.
+@NoGC
+fun FormatLowerInitial(b0: U8, isDigraphH: Bool) -> String {
+	if b0 == b'a' || b0 == b'e' || b0 == b'o' {
+		return ""
+	}
+	if isDigraphH {
+		if b0 == b'z' {
+			return "zh"
+		}
+		if b0 == b'c' {
+			return "ch"
+		}
+		if b0 == b's' {
+			return "sh"
+		}
+	}
+	let idx = (b0 - b'a') as I64
+	LOWER_ALPHA.Slice(idx, idx + 1)
+}
+
+/// Zero-allocation `.rodata` formatter for a validated syllable ID (`0..SYLLABLE_COUNT-1`).
+@NoGC
+fun FormatSylId(sid: I64, style: PinyinStyle) -> String {
+	match style {
+		.ToneMarks => {
+			let off = SYL_TONE_OFFSETS[sid] as I64
+			SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
+		}
+		.ToneNumbers => {
+			let off = SYL_OFFSETS[sid] as I64
+			SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64)
+		}
+		.Plain => {
+			let off = SYL_PLAIN_OFFSETS[sid] as I64
+			SYL_PLAIN_BLOB.Slice(off, off + SYL_PLAIN_LENS[sid] as I64)
+		}
+		.FirstLetter => {
+			let idx = (SYL_BLOB[SYL_OFFSETS[sid] as I64] - b'a') as I64
+			LOWER_ALPHA.Slice(idx, idx + 1)
+		}
+		.Initials => {
+			let off = SYL_OFFSETS[sid] as I64
+			let b0 = SYL_BLOB[off]
+			let isDigraphH = SYL_LENS[sid] as I64 >= 3 && SYL_BLOB[off + 1] == b'h'
+			FormatLowerInitial(b0, isDigraphH)
+		}
+	}
+}
+
+/// Binary searches the compact `.rodata` table for `cp`'s numbered ASCII reading (e.g. `"zhong1"`).
+pub fun LookupNumberedByCodepoint(cp: U32) -> ?String {
+	let sid = LookupSylIdByCodepoint(cp)
+	if sid < 0 {
+		return .None
+	}
+	let off = SYL_OFFSETS[sid] as I64
+	.Some(SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64))
+}
+
+/// Converts a single Hanzi codepoint to its default reading in `style`.
+pub fun LookupCodepoint(cp: U32, style: PinyinStyle) -> ?String {
+	let sid = LookupSylIdByCodepoint(cp)
+	if sid < 0 {
+		return .None
+	}
+	.Some(FormatSylId(sid, style))
+}

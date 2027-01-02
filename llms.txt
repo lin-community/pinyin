@@ -1,9 +1,9 @@
 # lin-community/pinyin
 
-Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.1`, `Lin >= 0.22.0-rc.1`).
+Zero-dependency pure-Lin Hanzi-to-Pinyin engine (`v0.1.4`, `Lin >= 0.22.0`).
 
 ## Key Public API (`import pinyin`)
-- `VERSION: String` (`"0.1.1"`)
+- `VERSION: String` (`"0.1.4"`)
 - `PinyinStyle`: `.ToneMarks`, `.ToneNumbers`, `.Plain`, `.FirstLetter`, `.Initials`
 - `Convert(text: String, style: PinyinStyle) -> List[String]`
 - `ConvertString(text: String, style: PinyinStyle, sep: String) -> String`

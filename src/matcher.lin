@@ -16,6 +16,7 @@ pub struct MatcherHit {
 }
 
 struct MatcherMasks {
+	anyMask: U64
 	textMask: U64
 	fullMask: U64
 	acroMask: U64
@@ -183,10 +184,14 @@ def PinyinMatcher {
 			fullPinyin: fullStr
 			acronym: acroStr
 		})
+		let textMask = ByteFingerprint(text.Bytes())
+		let fullMask = ByteFingerprint(fullStr.Bytes())
+		let acroMask = ByteFingerprint(acroStr.Bytes())
 		self.masks.Push(MatcherMasks{
-			textMask: ByteFingerprint(text.Bytes())
-			fullMask: ByteFingerprint(fullStr.Bytes())
-			acroMask: ByteFingerprint(acroStr.Bytes())
+			anyMask: textMask | fullMask | acroMask
+			textMask: textMask
+			fullMask: fullMask
+			acroMask: acroMask
 		})
 	}
 
@@ -206,9 +211,13 @@ def PinyinMatcher {
 		var qi: I64 = 0
 		for qi < rawN {
 			let c = rawQBs[qi]
-			rawQMask = rawQMask | ByteBit(c)
-			if (c >= b'A' && c <= b'Z') || c == b' ' || c == b'\t' || c == b'-' || c == b'_' {
-				clean = false
+			if c >= b'a' && c <= b'z' {
+				rawQMask = rawQMask | (1u64 << ((c - b'a') as U64))
+			} else {
+				rawQMask = rawQMask | ByteBit(c)
+				if (c >= b'A' && c <= b'Z') || c == b' ' || c == b'\t' || c == b'-' || c == b'_' {
+					clean = false
+				}
 			}
 			qi += 1
 		}
@@ -230,6 +239,10 @@ def PinyinMatcher {
 		var i: I64 = 0
 		for i < n {
 			let m = masksSl[i]
+			if clean && (m.anyMask & qMask) != qMask {
+				i += 1
+				continue
+			}
 			let textOk = (m.textMask & rawQMask) == rawQMask
 			let acroOk = (m.acroMask & qMask) == qMask
 			let fullOk = (m.fullMask & qMask) == qMask
@@ -238,44 +251,71 @@ def PinyinMatcher {
 				continue
 			}
 			let e = entriesSl[i]
-			var score: I64 = 0
-			if textOk && BytesEqual(e.text.Bytes(), rawQBs) {
-				score = 100
-			} else if acroOk && BytesEqual(e.acronym.Bytes(), qBs) {
-				score = 95
-			} else if acroOk && BytesStartsWith(e.acronym.Bytes(), qBs) {
-				score = 90
-			} else if fullOk && BytesEqual(e.fullPinyin.Bytes(), qBs) {
-				score = 85
-			} else if fullOk && BytesStartsWith(e.fullPinyin.Bytes(), qBs) {
-				score = 75
-			} else if textOk && BytesContains(e.text.Bytes(), rawQBs) {
-				score = 70
-			} else if (fullOk && BytesContains(e.fullPinyin.Bytes(), qBs)) ||
-					(acroOk && BytesContains(e.acronym.Bytes(), qBs)) {
-				score = 50
-			}
+			let score = ScoreMatcherEntry(e, rawQBs, qBs, textOk, acroOk, fullOk)
 			if score > 0 {
-				let curLen = out.Len()
-				if curLen < maxOut {
-					out.Push(MatcherHit{ id: e.id; text: e.text; score: score })
-					var j = curLen - 1
-					for j >= 0 && out[j].score < score {
-						out[j + 1] = out[j]
-						j -= 1
-					}
-					out[j + 1] = MatcherHit{ id: e.id; text: e.text; score: score }
-				} else if score > out[maxOut - 1].score {
-					var j = maxOut - 2
-					for j >= 0 && out[j].score < score {
-						out[j + 1] = out[j]
-						j -= 1
-					}
-					out[j + 1] = MatcherHit{ id: e.id; text: e.text; score: score }
-				}
+				InsertTopHit(out, maxOut, e.id, e.text, score)
 			}
 			i += 1
 		}
 		out
+	}
+}
+
+fun ScoreMatcherEntry(
+	e: MatcherEntry,
+	rawQBs: Slice[U8],
+	qBs: Slice[U8],
+	textOk: Bool,
+	acroOk: Bool,
+	fullOk: Bool,
+) -> I64 {
+	if textOk && BytesEqual(e.text.Bytes(), rawQBs) {
+		return 100
+	}
+	if acroOk && BytesEqual(e.acronym.Bytes(), qBs) {
+		return 95
+	}
+	if acroOk && BytesStartsWith(e.acronym.Bytes(), qBs) {
+		return 90
+	}
+	if fullOk && BytesEqual(e.fullPinyin.Bytes(), qBs) {
+		return 85
+	}
+	if fullOk && BytesStartsWith(e.fullPinyin.Bytes(), qBs) {
+		return 75
+	}
+	if textOk && BytesContains(e.text.Bytes(), rawQBs) {
+		return 70
+	}
+	if (fullOk && BytesContains(e.fullPinyin.Bytes(), qBs)) || (acroOk && BytesContains(e.acronym.Bytes(), qBs)) {
+		return 50
+	}
+	0
+}
+
+fun InsertTopHit(out: List[MatcherHit], maxOut: I64, id: I64, text: String, score: I64) {
+	let curLen = out.Len()
+	if curLen < maxOut {
+		let hit = MatcherHit{ id: id; text: text; score: score }
+		out.Push(hit)
+		var j = curLen - 1
+		if j < 0 || out[j].score >= score {
+			return
+		}
+		for j >= 0 && out[j].score < score {
+			out[j + 1] = out[j]
+			j -= 1
+		}
+		out[j + 1] = hit
+		return
+	}
+	if score > out[maxOut - 1].score {
+		let hit = MatcherHit{ id: id; text: text; score: score }
+		var j = maxOut - 2
+		for j >= 0 && out[j].score < score {
+			out[j + 1] = out[j]
+			j -= 1
+		}
+		out[j + 1] = hit
 	}
 }

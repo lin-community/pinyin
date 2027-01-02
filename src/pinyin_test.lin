@@ -4,7 +4,7 @@ import std.testing
 
 @Test
 fun TestTableSizeAndBasicStyles(t: ^testing.Test) {
-	t.Equal(VERSION, "0.1.2")
+	t.Equal(VERSION, "0.1.4")
 	t.Assert(HANZI_TABLE_COUNT >= 3755, "table must contain 3,755+ GB2312/CJK Hanzi")
 	t.Assert(DefaultPhraseTrie().Len() >= 200, "polyphone phrase Trie must contain 200+ phrases")
 

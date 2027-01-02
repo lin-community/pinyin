@@ -1,0 +1,351 @@
+//! Hanyu Pinyin tone placement rules, dynamic syllable formatting fallback,
+//! and space-delimited reading tokenization.
+
+@NoGC
+fun ToneMarkVowelStatic(vowel: U8, tone: I64) -> String {
+	if vowel == b'a' {
+		if tone == 1 {
+			return "ā"
+		}
+		if tone == 2 {
+			return "á"
+		}
+		if tone == 3 {
+			return "ǎ"
+		}
+		if tone == 4 {
+			return "à"
+		}
+		return "a"
+	}
+	if vowel == b'o' {
+		if tone == 1 {
+			return "ō"
+		}
+		if tone == 2 {
+			return "ó"
+		}
+		if tone == 3 {
+			return "ǒ"
+		}
+		if tone == 4 {
+			return "ò"
+		}
+		return "o"
+	}
+	if vowel == b'e' {
+		if tone == 1 {
+			return "ē"
+		}
+		if tone == 2 {
+			return "é"
+		}
+		if tone == 3 {
+			return "ě"
+		}
+		if tone == 4 {
+			return "è"
+		}
+		return "e"
+	}
+	if vowel == b'i' {
+		if tone == 1 {
+			return "ī"
+		}
+		if tone == 2 {
+			return "í"
+		}
+		if tone == 3 {
+			return "ǐ"
+		}
+		if tone == 4 {
+			return "ì"
+		}
+		return "i"
+	}
+	if vowel == b'u' {
+		if tone == 1 {
+			return "ū"
+		}
+		if tone == 2 {
+			return "ú"
+		}
+		if tone == 3 {
+			return "ǔ"
+		}
+		if tone == 4 {
+			return "ù"
+		}
+		return "u"
+	}
+	if vowel == b'v' {
+		if tone == 1 {
+			return "ǖ"
+		}
+		if tone == 2 {
+			return "ǘ"
+		}
+		if tone == 3 {
+			return "ǚ"
+		}
+		if tone == 4 {
+			return "ǜ"
+		}
+		return "ü"
+	}
+	""
+}
+
+fun ToneMarkVowel(vowel: U8, tone: I64) -> String {
+	let s = ToneMarkVowelStatic(vowel, tone)
+	if s.Len() > 0 {
+		return s
+	}
+	String.FromBytes([vowel])
+}
+
+@NoGC
+fun AppendToneMarkBytes(vowel: U8, tone: I64, var buf: Array[U8, 24], pos: I64) -> I64 {
+	let s = ToneMarkVowelStatic(vowel, tone)
+	if s.Len() == 0 {
+		buf[pos] = vowel
+		return pos + 1
+	}
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		buf[pos + i] = bs[i]
+		i += 1
+	}
+	pos + bs.Len()
+}
+
+/// Finds which vowel index in `bs[0..bodyEnd]` receives the tone mark
+/// (standard rules: `a`/`e`, `ou` -> `o`, else last vowel).
+@NoGC
+fun FindToneMarkTarget(bs: Slice[U8], bodyEnd: I64) -> I64 {
+	var i: I64 = 0
+	for i < bodyEnd {
+		let b = bs[i]
+		if b == b'a' || b == b'e' {
+			return i
+		}
+		i += 1
+	}
+	i = 0
+	for i + 1 < bodyEnd {
+		if bs[i] == b'o' && bs[i + 1] == b'u' {
+			return i
+		}
+		i += 1
+	}
+	i = bodyEnd - 1
+	for i >= 0 {
+		let b = bs[i]
+		if b == b'i' || b == b'o' || b == b'u' || b == b'v' {
+			return i
+		}
+		i -= 1
+	}
+	-1
+}
+
+/// Zero-StringBuilder tone-mark formatter operating directly on a numbered ASCII syllable slice.
+fun NumberedBytesToToneMarks(bs: Slice[U8]) -> String {
+	let n = bs.Len()
+	if n == 0 {
+		return ""
+	}
+	let last = bs[n - 1]
+	var tone: I64 = 5
+	var bodyEnd = n
+	if last >= b'1' && last <= b'5' {
+		tone = (last - b'0') as I64
+		bodyEnd = n - 1
+	}
+	if bodyEnd <= 0 {
+		return ""
+	}
+	let targetIdx = FindToneMarkTarget(bs, bodyEnd)
+	if bodyEnd <= 10 {
+		var buf: Array[U8, 24] = Array.Zero()
+		var p: I64 = 0
+		var i: I64 = 0
+		for i < bodyEnd {
+			let b = bs[i]
+			if i == targetIdx && tone >= 1 && tone <= 4 {
+				p = AppendToneMarkBytes(b, tone, var buf, p)
+			} else if b == b'v' {
+				buf[p] = 0xC3u8
+				buf[p + 1] = 0xBCu8
+				p += 2
+			} else {
+				buf[p] = b
+				p += 1
+			}
+			i += 1
+		}
+		return String.FromBytes(buf.AsSlice()[0..p])
+	}
+	let sb = StringBuilder.WithCapacity(bodyEnd + 4)
+	var i: I64 = 0
+	for i < bodyEnd {
+		let b = bs[i]
+		if i == targetIdx && tone >= 1 && tone <= 4 {
+			sb.Append(ToneMarkVowel(b, tone))
+		} else if b == b'v' {
+			sb.Append("ü")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Dynamic `.Plain` fallback for non-table numbered ASCII syllables (strips tone and maps `v` -> `u`).
+fun FormatPlainFallback(bs: Slice[U8]) -> String {
+	let n = bs.Len()
+	let last = bs[n - 1]
+	let bodyEnd = if last >= b'1' && last <= b'5' {
+		n - 1
+	} else {
+		n
+	}
+	if bodyEnd <= 0 {
+		return ""
+	}
+	var hasV = false
+	var i: I64 = 0
+	for i < bodyEnd {
+		if bs[i] == b'v' {
+			hasV = true
+			break
+		}
+		i += 1
+	}
+	if !hasV {
+		return String.FromBytes(bs[0..bodyEnd])
+	}
+	if bodyEnd <= 24 {
+		var buf: Array[U8, 24] = Array.Zero()
+		i = 0
+		for i < bodyEnd {
+			let b = bs[i]
+			buf[i] = if b == b'v' { b'u' } else { b }
+			i += 1
+		}
+		return String.FromBytes(buf.AsSlice()[0..bodyEnd])
+	}
+	let sb = StringBuilder.WithCapacity(bodyEnd)
+	i = 0
+	for i < bodyEnd {
+		let b = bs[i]
+		sb.AppendByte(if b == b'v' { b'u' } else { b })
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Formats the initial consonant (`zh`, `ch`, `sh`, single consonant, or `""`) from a numbered slice.
+fun FormatInitialsBytes(bs: Slice[U8]) -> String {
+	let n = bs.Len()
+	let b0 = bs[0]
+	if b0 == b'a' || b0 == b'e' || b0 == b'o' {
+		return ""
+	}
+	let last = bs[n - 1]
+	let bodyEnd = if last >= b'1' && last <= b'5' {
+		n - 1
+	} else {
+		n
+	}
+	let isDigraphH = bodyEnd >= 2 && bs[1] == b'h'
+	if b0 >= b'a' && b0 <= b'z' {
+		return FormatLowerInitial(b0, isDigraphH)
+	}
+	String.FromBytes([b0])
+}
+
+/// Formats a numbered ASCII syllable slice directly into the requested `PinyinStyle` without
+/// intermediate `StringBuilder` allocations. Standard Mandarin syllables return static `.rodata`
+/// strings with zero heap allocation.
+fun FormatSyllableBytes(bs: Slice[U8], style: PinyinStyle) -> String {
+	let n = bs.Len()
+	if n == 0 {
+		return ""
+	}
+	match style {
+		.ToneNumbers => {
+			let sid = LookupSylIdByBytes(bs)
+			if sid >= 0 {
+				let off = SYL_OFFSETS[sid] as I64
+				return SYL_NUM_BLOB.Slice(off, off + SYL_LENS[sid] as I64)
+			}
+			String.FromBytes(bs)
+		}
+		.ToneMarks => {
+			let sid = LookupSylIdByBytes(bs)
+			if sid >= 0 {
+				let off = SYL_TONE_OFFSETS[sid] as I64
+				return SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
+			}
+			NumberedBytesToToneMarks(bs)
+		}
+		.Plain => {
+			let sid = LookupSylIdByBytes(bs)
+			if sid >= 0 {
+				let off = SYL_PLAIN_OFFSETS[sid] as I64
+				return SYL_PLAIN_BLOB.Slice(off, off + SYL_PLAIN_LENS[sid] as I64)
+			}
+			FormatPlainFallback(bs)
+		}
+		.FirstLetter => {
+			let b = bs[0]
+			if b >= b'a' && b <= b'z' {
+				let idx = (b - b'a') as I64
+				LOWER_ALPHA.Slice(idx, idx + 1)
+			} else {
+				String.FromBytes([b])
+			}
+		}
+		.Initials => FormatInitialsBytes(bs)
+	}
+}
+
+/// Applies standard Hanyu Pinyin tone placement rules to a numbered ASCII syllable (e.g. `"zhong1"` -> `"zhōng"`).
+pub fun NumberedToToneMarks(numbered: String) -> String {
+	let bs = numbered.Bytes()
+	let sid = LookupSylIdByBytes(bs)
+	if sid >= 0 {
+		let off = SYL_TONE_OFFSETS[sid] as I64
+		return SYL_TONE_BLOB.Slice(off, off + SYL_TONE_LENS[sid] as I64)
+	}
+	NumberedBytesToToneMarks(bs)
+}
+
+/// Formats a numbered ASCII syllable (e.g. `"zhong1"`, `"nv3"`) into the requested `PinyinStyle`.
+pub fun FormatSyllable(numbered: String, style: PinyinStyle) -> String {
+	match style {
+		.ToneNumbers => numbered
+		_ => FormatSyllableBytes(numbered.Bytes(), style)
+	}
+}
+
+/// Splits a space-delimited numbered reading string (e.g. `"chong2 qing4"`) into syllables.
+pub fun SplitNumberedReadings(raw: String) -> List[String] {
+	let out: List[String] = []
+	let bs = raw.Bytes()
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= bs.Len() {
+		if i == bs.Len() || bs[i] == b' ' {
+			if i > start {
+				out.Push(raw.Slice(start, i))
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	out
+}
